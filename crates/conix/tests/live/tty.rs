@@ -82,6 +82,8 @@ pub fn claude_opts(mut opts: super::Opts) -> Option<super::Opts> {
             "id": id, "vendor": "anthropic", "api": "anthropic",
             "base_url": e.base_url, "api_key_env": e.key_env, "models": [e.model],
             "tiers": {"strong": e.model, "balanced": e.model, "fast": e.model},
+            // 配了额度引擎才记台账（`quota/<provider>.json`）：统计拿它对账。额度大到碰不到。
+            "quota": {"day": 1_000_000_000u64},
         })
     };
     let mut settings = serde_json::json!({

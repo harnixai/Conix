@@ -537,9 +537,11 @@ fn solid_by_keyboard() {
 #[ignore = "live"]
 fn major_with_the_whole_chain_reviewed_by_keyboard() {
     let lv = claude_or_skip!();
+    let begun = std::time::Instant::now();
     let to = sample(&lv);
     let mut t = open(&lv);
-    change_three(&mut t, &lv, &to);
+    let run = change_three(&mut t, &lv, &to);
     shows_finished(&mut t, &lv, 1);
     t.quit();
+    stats::finish(&lv, "tty-major", &[run], begun.elapsed().as_secs());
 }

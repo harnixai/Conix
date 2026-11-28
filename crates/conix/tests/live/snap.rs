@@ -42,7 +42,7 @@ fn sh(dir: &Path, cmd: &str) -> String {
 }
 
 /// 这份仓库现在是哪个提交（带不带没提交的改动）：续跑时说清快照之后改了什么。
-fn conix_commit() -> String {
+pub fn conix_commit() -> String {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let head = sh(&repo, "git rev-parse --short HEAD").trim().to_string();
     let dirty = !sh(&repo, "git status --porcelain -- crates examples")
