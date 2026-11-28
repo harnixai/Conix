@@ -340,7 +340,7 @@ async fn sub_agent(rn: &Runner, b: &Binding, session: &SessionId) -> Result<Opti
                 session: t.session.clone(),
                 status: t.status.as_str().into(),
                 verified: true,
-                usage: t.usage,
+                usage: t.usage.clone(),
             }));
         }
         let running = tasks.iter().any(|t| t.status == AgentTaskStatus::Running);

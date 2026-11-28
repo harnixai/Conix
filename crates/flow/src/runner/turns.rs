@@ -116,12 +116,19 @@ where
     S: TaskSession + ?Sized,
     F: Stream<Item = Frame> + Unpin + Send + ?Sized,
 {
+    let main = turns.main;
     let still_running = judge(rn, key, token, turns, session, frames).await;
     if still_running && !rn.stopping() {
         // The task is over while its turn runs on: stop that turn before the session is
         // anyone else's, so nothing it does lands under the next task.
         session.interrupt().await;
-        let _ = tokio::time::timeout(SETTLE_AFTER_INTERRUPT, next_settled(frames)).await;
+        // What the turn spent up to there is the task's all the same.
+        if let Ok(Some(Settled { usage: Some(u), .. })) = tokio::time::timeout(SETTLE_AFTER_INTERRUPT, next_settled(frames)).await {
+            if !main {
+                let r = rn.engine().account(&key.run, Some((&key.station, &key.task)), u).await;
+                settle_quiet(rn, &key.run, r).await;
+            }
+        }
     }
 }
 

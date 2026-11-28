@@ -70,7 +70,7 @@ impl Hub {
             .map(|st| {
                 json!({
                     "id": st.id, "title": st.title, "status": st.status, "work": st.work,
-                    "elapsed_ms": st.elapsed_ms, "usage": st.usage, "unmet": st.unmet,
+                    "elapsed_ms": st.elapsed_ms, "usage": st.usage, "usage_by_model": st.usage_by_model, "unmet": st.unmet,
                     "session": st.session.as_ref().map(|s| self.session_brief(&s.0)),
                     "tasks": st.tasks.iter().map(|t| json!({
                         "id": t.id, "label": t.label, "status": t.status,

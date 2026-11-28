@@ -209,11 +209,11 @@ async fn tokens_count_on_the_task_or_on_the_run() {
     let h = h();
     let (run, o) = start(&h, "main").await;
     let turn = Usage::of_turn(&json!({"input_tokens": 100, "output_tokens": 20}));
-    h.eng.account(&run, Some(("draft", "draft")), turn).await.unwrap();
-    h.eng.account(&run, Some(("draft", "draft")), turn).await.unwrap();
+    h.eng.account(&run, Some(("draft", "draft")), turn.clone()).await.unwrap();
+    h.eng.account(&run, Some(("draft", "draft")), turn.clone()).await.unwrap();
     // No task, or one that is not there: the run's.
-    h.eng.account(&run, None, turn).await.unwrap();
-    h.eng.account(&run, Some(("nope", "x")), turn).await.unwrap();
+    h.eng.account(&run, None, turn.clone()).await.unwrap();
+    h.eng.account(&run, Some(("nope", "x")), turn.clone()).await.unwrap();
     let rec = h.eng.record(&run).await.unwrap();
     assert_eq!(rec.stations["draft"].usage().input_tokens, 200);
     assert_eq!(rec.stations["draft"].usage().turns, 2);
@@ -296,7 +296,7 @@ async fn tokens_spent_stay_counted_through_a_rework() {
     let h = h();
     let (run, o) = start(&h, "main").await;
     let turn = Usage::of_turn(&json!({"input_tokens": 100, "output_tokens": 10}));
-    h.eng.account(&run, Some(("draft", "draft")), turn).await.unwrap();
+    h.eng.account(&run, Some(("draft", "draft")), turn.clone()).await.unwrap();
     let o = submit(&h, &jobs(&o)[0], json!({})).await;
     h.eng.account(&run, Some(("check", "check")), turn).await.unwrap();
     submit(&h, &jobs(&o)[0], json!({})).await;

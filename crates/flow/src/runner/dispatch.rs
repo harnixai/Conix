@@ -238,14 +238,23 @@ async fn run_work(rn: Arc<Runner>, w: WorkItem, resume: bool) {
         WorkItem::Items { run, station, round, script } => super::steps::run_items(&rn, run, station, round, script).await,
         WorkItem::Fork { run, station, task, token, .. } => super::fork::run_fork(&rn, run, station, task, token).await,
         WorkItem::Join { run, station, task, child } => super::fork::run_join(&rn, run, station, task, child).await,
-        WorkItem::CloseSession { session } => {
-            rn.state.unbind_session(&session);
-            let host = rn.host();
-            let _ = host.interrupt(&session).await;
-            if let Err(e) = host.close(&session).await {
-                tracing::debug!(session, error = %e, "session not closed");
-            }
-        }
+        WorkItem::CloseSession { session } => close_session(&rn, &session).await,
+    }
+}
+
+/// Close a session whose work is over: stop its turn, and — a watched one — wait for that turn to
+/// settle and be counted first. Its run is over once its last task hands in, mid-turn; closed at
+/// once, the turn's settlement, which carries its tokens, never comes.
+async fn close_session(rn: &Arc<Runner>, session: &super::host::SessionId) {
+    rn.state.unbind_session(session);
+    let host = rn.host();
+    let _ = host.interrupt(session).await;
+    let until = tokio::time::Instant::now() + Duration::from_secs(30);
+    while rn.state.is_turning(session) && tokio::time::Instant::now() < until && !rn.stopping() {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if let Err(e) = host.close(session).await {
+        tracing::debug!(session, error = %e, "session not closed");
     }
 }
 

@@ -2,7 +2,7 @@
 //! the locks tasks sharing a session take turns on, the main sessions watched, what was sent to a
 //! main session and not seen start yet, and the sub-agents a run's main session started.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -48,6 +48,8 @@ pub(crate) struct State {
     session_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Main sessions being watched: session → run.
     watched: Mutex<HashMap<SessionId, String>>,
+    /// Watched sessions with a turn begun and not yet counted.
+    turning: Mutex<HashSet<SessionId>>,
     /// What the dispatcher sent a main session for a task and has not seen start yet: session →
     /// (the message's text, the task's binding). The turn that begins with that text is the
     /// task's; every other turn of the session is a person's.
@@ -132,6 +134,22 @@ impl State {
 
     pub fn unwatch(&self, id: &str) {
         lock(&self.watched).remove(id);
+        lock(&self.turning).remove(id);
+    }
+
+    /// A watched session's turn began (`true`), or ended and was counted.
+    pub fn turning(&self, id: &str, on: bool) {
+        let mut g = lock(&self.turning);
+        if on {
+            g.insert(id.to_string());
+        } else {
+            g.remove(id);
+        }
+    }
+
+    /// A watched session has a turn that is not counted yet.
+    pub fn is_turning(&self, id: &str) -> bool {
+        lock(&self.turning).contains(id)
     }
 
     /// The run whose main session is being watched, when it is.

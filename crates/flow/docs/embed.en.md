@@ -658,6 +658,13 @@ is so as not to collide with Harnix's own next one; what changes for a host is l
   it now (definition and parts), keeping its settings and every station's record; a station it has been through that the
   new definition lacks refuses it. For developing a bundle only: the host decides when (Conix: `CONIX_DEV_REPIN=1` at an
   instance's start) and offers it to no person or model.
+- **Usage by model**: **`Usage::by_model`** (model → **`Tokens`**: input, output, cache read, cache write) is what each
+  model the calls actually went to spent; `Usage` is no longer `Copy`. A host fills it in a turn's `TurnSettled.usage`
+  from the engine's per-call `served` model (the session's own calls and its sub-agents'); what no call names (side calls)
+  is left out, so the parts can sum to less than the whole. Closing a session whose run is over now waits (up to 30s) for
+  its turn to settle and be counted: the last task hands in mid-turn and the turn's tokens come with its settlement. A
+  task's own session interrupted after it is over has that turn counted too. **`ScriptedHost::interrupted_turns_spend(u)`**
+  makes interrupted turns settle late with `u` spent, as an engine's do.
 
 ### `FLOW_API_VERSION = 1`
 

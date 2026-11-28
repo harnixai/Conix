@@ -53,3 +53,4 @@ workspace 的成员。为什么分叉、改成什么样见 `docs/design/flows.md
 | 运行的提交（分叉、交付、合回）开头的词由宿主给（`ProjectLayout::commit_word`、`with_commit_word`，缺省 `DEFAULT_COMMIT_WORD` 即原来的 `Harnix task`）：提交落在用户的历史里，宿主写自己的名字 | flows.md §6.5 | — | 否 |
 | 门禁结果回写撞上并发提交：第一次记 debug，再撞才 warn（同一站的门禁一起判完、一起提交，撞一次是常事；结果是重交、不是重跑） | — | — | 否 |
 | 开发用的换钉：`Engine::repin`（换成包现在的定义与部件，留设置与各站记录；进过的站没了就拒；事件 `run.repinned`） | flows.md §7.15 | — | 否 |
+| 用量按模型拆：`Usage::by_model`（`Tokens`，调用实际去的模型，宿主从 `step_end.served` 记），`Usage` 不再是 `Copy`；运行结束时关会话先等它这一轮收尾、记上用量（`dispatch::close_session`、`RunnerState::turning`，主会话的看守在运行结束后等这一轮记完再走），自己会话的任务被打断的那一轮也记（`turns::carry`）——最后一站在轮中交活，以前这一轮的用量总丢；`ScriptedHost::interrupted_turns_spend` | — | — | 否 |

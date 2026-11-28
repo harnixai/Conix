@@ -281,7 +281,7 @@ impl TaskRec {
 }
 
 /// Tokens a model spent, summed over turns (`turn_complete.usage`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(default)]
 pub struct Usage {
@@ -293,6 +293,46 @@ pub struct Usage {
     pub cache_creation_input_tokens: u64,
     /// How many turns were counted.
     pub turns: u64,
+    /// Of these, what each model the calls actually went to spent (the engine's `served`, after
+    /// routing): a session's turn is the session's own calls and its sub-agents', often on other
+    /// models, and a provider out of quota hands the call to the next. What no call names — side
+    /// calls (compaction, memory), a sub-agent still running when the turn ended — is the rest:
+    /// the sum here can be less than the whole, never more.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub by_model: BTreeMap<String, Tokens>,
+}
+
+/// One model's tokens.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(default)]
+pub struct Tokens {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read_input_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_creation_input_tokens: u64,
+}
+
+impl Tokens {
+    /// One call's usage, from the engine's `usage` object; missing fields count 0.
+    pub fn of(v: &Value) -> Self {
+        let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        Self {
+            input_tokens: n("input_tokens"),
+            output_tokens: n("output_tokens"),
+            cache_read_input_tokens: n("cache_read_input_tokens"),
+            cache_creation_input_tokens: n("cache_creation_input_tokens"),
+        }
+    }
+
+    pub fn add(&mut self, o: &Tokens) {
+        self.input_tokens += o.input_tokens;
+        self.output_tokens += o.output_tokens;
+        self.cache_read_input_tokens += o.cache_read_input_tokens;
+        self.cache_creation_input_tokens += o.cache_creation_input_tokens;
+    }
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -309,6 +349,7 @@ impl Usage {
             cache_read_input_tokens: n("cache_read_input_tokens"),
             cache_creation_input_tokens: n("cache_creation_input_tokens"),
             turns: 1,
+            by_model: BTreeMap::new(),
         }
     }
 
@@ -318,6 +359,9 @@ impl Usage {
         self.cache_read_input_tokens += o.cache_read_input_tokens;
         self.cache_creation_input_tokens += o.cache_creation_input_tokens;
         self.turns += o.turns;
+        for (m, t) in &o.by_model {
+            self.by_model.entry(m.clone()).or_default().add(t);
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -712,7 +756,7 @@ impl StationRec {
 
     /// Its tasks' usage, and what tasks gone from it spent.
     pub fn usage(&self) -> Usage {
-        let mut u = self.spent;
+        let mut u = self.spent.clone();
         for t in &self.tasks {
             u.add(&t.usage);
         }
@@ -1155,7 +1199,7 @@ impl RunRecord {
 
     /// Every task's usage and the main session's other turns.
     pub fn usage(&self) -> Usage {
-        let mut u = self.usage_other;
+        let mut u = self.usage_other.clone();
         for s in self.stations.values() {
             u.add(&s.usage());
         }

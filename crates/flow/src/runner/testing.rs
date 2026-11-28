@@ -84,6 +84,9 @@ struct State {
     /// Every `open` is refused with this.
     refusing: Option<String>,
     unavailable: bool,
+    /// An interrupted turn settles a moment later with this spent, as the engine's do — unless its
+    /// session is closed first; `None`: it settles at once, spending nothing.
+    interrupt_spends: Option<crate::Usage>,
     /// Tag → the sub-agent tasks seen under it; `None` until one is scripted: the host cannot tell.
     agent_tasks: Option<HashMap<String, Vec<super::host::AgentTask>>>,
 }
@@ -130,6 +133,12 @@ impl ScriptedHost {
     /// Whether `root` is trusted (nothing is until told).
     pub fn trust(&self, root: &Path, trusted: bool) -> &Self {
         self.lock().trust.insert(root.to_path_buf(), trusted);
+        self
+    }
+
+    /// Interrupted turns settle late, with `u` spent ([`State::interrupt_spends`]).
+    pub fn interrupted_turns_spend(&self, u: crate::Usage) -> &Self {
+        self.lock().interrupt_spends = Some(u);
         self
     }
 
@@ -363,8 +372,20 @@ impl SessionHost for ScriptedHost {
             s.asked = None;
             s.running.take()
         });
-        if let Some(t) = running {
-            g.emit(id, Frame::TurnSettled { turn: t, end: TurnEnd::Interrupted, output: None, usage: None });
+        match (running, g.interrupt_spends.clone()) {
+            (Some(t), Some(u)) => {
+                // Late: what a watcher still has when it comes is what the session was not closed on.
+                let watchers = g.sessions.get(id).map(|s| s.watchers.clone()).unwrap_or_default();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    let frame = Frame::TurnSettled { turn: t, end: TurnEnd::Interrupted, output: None, usage: Some(u) };
+                    for w in watchers.iter().filter(|w| !w.is_closed()) {
+                        let _ = w.unbounded_send(frame.clone());
+                    }
+                });
+            }
+            (Some(t), None) => g.emit(id, Frame::TurnSettled { turn: t, end: TurnEnd::Interrupted, output: None, usage: None }),
+            (None, _) => {}
         }
         Ok(())
     }
@@ -376,7 +397,10 @@ impl SessionHost for ScriptedHost {
             s.closed = true;
             s.running = None;
             s.asked = None;
-            s.watchers.clear();
+            // Closed under them: what was to come no longer does.
+            for w in s.watchers.drain(..) {
+                w.close_channel();
+            }
         }
         Ok(())
     }

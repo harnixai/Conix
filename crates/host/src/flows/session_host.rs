@@ -373,12 +373,21 @@ impl SessionHost for ConixSessionHost {
                         }
                         PortTaskStatus::Failed | PortTaskStatus::Stopped => AgentTaskStatus::Failed,
                     },
-                    usage: harnix_flow::Usage {
-                        input_tokens: t.usage.input,
-                        output_tokens: t.usage.output,
-                        cache_read_input_tokens: t.usage.cache_read,
-                        cache_creation_input_tokens: t.usage.cache_write,
-                        turns: 0,
+                    usage: {
+                        let tokens = harnix_flow::Tokens {
+                            input_tokens: t.usage.input,
+                            output_tokens: t.usage.output,
+                            cache_read_input_tokens: t.usage.cache_read,
+                            cache_creation_input_tokens: t.usage.cache_write,
+                        };
+                        harnix_flow::Usage {
+                            input_tokens: tokens.input_tokens,
+                            output_tokens: tokens.output_tokens,
+                            cache_read_input_tokens: tokens.cache_read_input_tokens,
+                            cache_creation_input_tokens: tokens.cache_creation_input_tokens,
+                            turns: 0,
+                            by_model: t.model.into_iter().map(|m| (m, tokens)).collect(),
+                        }
                     },
                 })
                 .collect(),

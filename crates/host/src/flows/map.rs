@@ -14,6 +14,26 @@ pub(crate) fn usage(u: &harnix_flow::Usage) -> port::Usage {
     }
 }
 
+/// 各模型花的（[`harnix_flow::Usage::by_model`]）。
+pub(crate) fn usage_by_model(
+    u: &harnix_flow::Usage,
+) -> std::collections::BTreeMap<String, port::Usage> {
+    u.by_model
+        .iter()
+        .map(|(m, t)| {
+            (
+                m.clone(),
+                port::Usage {
+                    input: t.input_tokens,
+                    output: t.output_tokens,
+                    cache_read: t.cache_read_input_tokens,
+                    cache_write: t.cache_creation_input_tokens,
+                },
+            )
+        })
+        .collect()
+}
+
 pub(crate) fn origin(o: harnix_flow::Origin) -> port::FlowOrigin {
     match o {
         harnix_flow::Origin::Builtin => port::FlowOrigin::Builtin,
@@ -151,6 +171,7 @@ pub(crate) fn def_stations(def: &FlowDef) -> Vec<port::StationView> {
             tasks: vec![],
             elapsed_ms: 0,
             usage: port::Usage::default(),
+            usage_by_model: Default::default(),
             unmet: None,
             session: None,
             votes: None,
@@ -342,6 +363,9 @@ pub(crate) fn run_view(v: &harnix_flow::RunView) -> port::RunView {
                 tasks: if own.is_some() { vec![] } else { tasks },
                 elapsed_ms: elapsed,
                 usage: r.map(|r| usage(&r.usage())).unwrap_or_default(),
+                usage_by_model: r
+                    .map(|r| usage_by_model(&r.usage()))
+                    .unwrap_or_default(),
                 unmet: unmet.filter(|u| !u.is_empty()),
                 session: own,
                 // 一站通常只有一道确认出口；有几道时界面显示第一道。

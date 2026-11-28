@@ -1,10 +1,10 @@
 //! Agix 的帧（Hub 分出来的那一路，`Tapped`）→ 派工器的 `Frame`。派工器只读这几样：一轮的开始
 //! （带起它的那句话）、工具调用与结果、权限问句、子 Agent 的起止、一轮怎么结束的。
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use harnix_flow::Usage;
 use harnix_flow::runner::{Frame, TurnEnd};
+use harnix_flow::{Tokens, Usage};
 use serde_json::Value;
 
 use crate::hub::Tapped;
@@ -14,6 +14,11 @@ pub(crate) struct Translator {
     /// 见过开始的轮：`run_turn` 还没开始就失败的那一轮，先补一个开始，派工器才认得它。
     started: HashSet<String>,
     agents: HashSet<String>,
+    /// 一轮里各次调用实际去的模型（`step_end.served`，主会话的与子 Agent 的）各花了多少：`turn_complete` 的
+    /// 用量只有合计，一站的主会话在 Claude 上、它派的子 Agent 在 DeepSeek 上时，合计记到谁名下都不对。
+    served: HashMap<String, BTreeMap<String, Tokens>>,
+    /// 最近开始的那一轮：子 Agent 的帧不一定带 `turn_id`，主会话一次只跑一轮，记到它上面。
+    current: Option<String>,
 }
 
 impl Translator {
@@ -27,6 +32,7 @@ impl Translator {
                 message,
             } => {
                 let mut out = vec![];
+                self.served.remove(&turn);
                 if !self.started.remove(&turn) {
                     out.push(Frame::TurnStarted {
                         turn: turn.clone(),
@@ -77,7 +83,23 @@ impl Translator {
             });
         }
         match inner.get("kind").and_then(Value::as_str) {
+            Some("step_end") => {
+                if let Some(model) = inner.pointer("/served/model").and_then(Value::as_str) {
+                    let at = match (turn.is_empty(), &self.current) {
+                        (true, Some(c)) => c.clone(),
+                        _ => turn,
+                    };
+                    let u = inner.get("usage").unwrap_or(&Value::Null);
+                    self.served
+                        .entry(at)
+                        .or_default()
+                        .entry(model.to_string())
+                        .or_default()
+                        .add(&Tokens::of(u));
+                }
+            }
             Some("turn_start") if agent.is_none() => {
+                self.current = Some(turn.clone());
                 self.started.insert(turn.clone());
                 out.push(Frame::TurnStarted {
                     turn,
@@ -134,6 +156,7 @@ impl Translator {
                 }),
                 None => {
                     self.started.remove(&turn);
+                    let by_model = self.served.remove(&turn).unwrap_or_default();
                     out.push(Frame::TurnSettled {
                         turn,
                         end: match inner.get("stop_reason").and_then(Value::as_str) {
@@ -144,10 +167,10 @@ impl Translator {
                             .get("structured_output")
                             .filter(|v| !v.is_null())
                             .cloned(),
-                        usage: inner
-                            .get("usage")
-                            .filter(|u| u.is_object())
-                            .map(Usage::of_turn),
+                        usage: inner.get("usage").filter(|u| u.is_object()).map(|u| Usage {
+                            by_model,
+                            ..Usage::of_turn(u)
+                        }),
                     });
                 }
             },
@@ -159,6 +182,7 @@ impl Translator {
                 }),
                 None => {
                     self.started.remove(&turn);
+                    self.served.remove(&turn);
                     out.push(Frame::TurnSettled {
                         turn,
                         end: TurnEnd::Error {
@@ -297,6 +321,55 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn a_turns_usage_is_split_by_the_model_each_call_went_to() {
+        let mut t = Translator::default();
+        t.translate(ev("t1", json!({"kind": "turn_start"})));
+        let step = |model: &str, input: u64| {
+            json!({"kind": "step_end", "usage": {"input_tokens": input, "output_tokens": 1, "cache_read_input_tokens": 10},
+                   "served": {"provider": "p", "model": model}})
+        };
+        t.translate(ev("t1", step("claude-x", 5)));
+        // 子 Agent 的帧不带轮：记到正在跑的这一轮。
+        t.translate(Tapped::Event {
+            turn: None,
+            event: json!({"kind": "subagent_progress", "agent_session_id": "a1", "event": step("ds-x", 7)}),
+            text: None,
+        });
+        t.translate(ev("t1", step("ds-x", 3)));
+        // 没经路由的调用不知道去了哪：不归到谁名下，算在合计里。
+        t.translate(ev(
+            "t1",
+            json!({"kind": "step_end", "usage": {"input_tokens": 100}}),
+        ));
+        let f = t.translate(ev(
+            "t1",
+            json!({"kind": "turn_complete", "stop_reason": "end_turn", "usage": {"input_tokens": 200, "output_tokens": 9}}),
+        ));
+        let [Frame::TurnSettled { usage: Some(u), .. }] = &f[..] else {
+            panic!("{f:?}")
+        };
+        assert_eq!(u.input_tokens, 200);
+        assert_eq!(u.by_model.len(), 2);
+        assert_eq!(u.by_model["claude-x"].input_tokens, 5);
+        assert_eq!(
+            (
+                u.by_model["ds-x"].input_tokens,
+                u.by_model["ds-x"].cache_read_input_tokens
+            ),
+            (10, 20)
+        );
+        // 下一轮从零记。
+        t.translate(ev("t2", json!({"kind": "turn_start"})));
+        let f = t.translate(ev(
+            "t2",
+            json!({"kind": "turn_complete", "usage": {"input_tokens": 1}}),
+        ));
+        assert!(
+            matches!(&f[..], [Frame::TurnSettled { usage: Some(u), .. }] if u.by_model.is_empty())
+        );
     }
 
     #[test]

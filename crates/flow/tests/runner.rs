@@ -260,6 +260,62 @@ async fn a_restart_takes_up_the_work_in_the_sessions_the_records_name() {
     assert!(again.stop(Duration::from_secs(5)).await);
 }
 
+/// The last task hands in mid-turn in the main session: the run is over then, and the session is
+/// stopped and closed — after its turn has settled and been counted, the turn's tokens come with
+/// its settlement (the engine's settle a moment after the interrupt). Closed at once, the last
+/// station of every run counted nothing.
+#[tokio::test(start_paused = true)]
+async fn the_turn_a_run_ends_in_is_counted_before_its_session_is_closed() {
+    let data = tempfile::tempdir().unwrap();
+    let host = ScriptedHost::new();
+    host.main(vec![Turn::Runs]);
+    let mut spent = Usage::of_turn(&json!({"input_tokens": 40, "output_tokens": 7}));
+    spent.by_model.insert("m-1".into(), Tokens { input_tokens: 40, output_tokens: 7, ..Default::default() });
+    host.interrupted_turns_spend(spent);
+    let extra = MemPacks::new().skill("do", "Do it.").flow(
+        "{name: f, stations: [{id: a, executor: {kind: session}, skill: do, output: {type: object}, exit: [{kind: output}]}]}",
+    );
+    let (rn, engine) = runner(host.clone(), Some(extra), data.path());
+    rn.start().await;
+    let run = start(&rn, "f", None).await;
+    let sid = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Some(m) = host.opened().into_iter().find(|s| s.main) {
+                if let Some(id) = host.session_of(&m.key).filter(|id| !host.sent_to(id).is_empty()) {
+                    return id;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the task was sent");
+    let r = rn.tools().call(&sid, TOOL_SUBMIT, json!({"output": {}})).await;
+    assert!(!r.is_error, "{}", r.text);
+    settled(&engine, &run, RunStatus::Finished).await;
+    let usage = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let u = engine.record(&run).await.unwrap().stations["a"].usage();
+            if u.turns > 0 {
+                return u;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the turn's tokens were counted on the task");
+    assert_eq!((usage.input_tokens, usage.by_model["m-1"].output_tokens), (40, 7));
+    assert_eq!(host.interrupts(), std::slice::from_ref(&sid));
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while host.lookup(&sid).await.unwrap().is_some() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("closed after");
+    assert!(rn.stop(Duration::from_secs(5)).await);
+}
+
 /// A host that cannot open a session fails the attempt with why, and the run says so.
 #[tokio::test(start_paused = true)]
 async fn a_session_the_host_refuses_fails_the_attempt_with_why() {

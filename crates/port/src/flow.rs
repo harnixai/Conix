@@ -282,6 +282,10 @@ pub struct StationView {
     pub elapsed_ms: Millis,
     #[serde(default)]
     pub usage: Usage,
+    /// 其中各模型（调用实际去的那个）花的：一站的主会话与它派的子 Agent 常在不同的模型上。旁路调用（压缩、记忆）
+    /// 不知道去了哪，不在这里，所以这几项加起来可以少于 `usage`。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub usage_by_model: std::collections::BTreeMap<String, Usage>,
     /// 未达标时的说明。
     #[serde(default)]
     pub unmet: Option<String>,

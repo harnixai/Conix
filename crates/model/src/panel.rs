@@ -843,6 +843,7 @@ mod tests {
             tasks: vec![],
             elapsed_ms: 0,
             usage: Default::default(),
+            usage_by_model: Default::default(),
             unmet: None,
             session: None,
             votes: None,
