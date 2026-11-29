@@ -16,19 +16,9 @@ pub(crate) struct Translator {
     agents: HashSet<String>,
     /// 一轮里各次调用实际去的模型（`step_end.served`，主会话的与子 Agent 的）各花了多少：`turn_complete` 的
     /// 用量只有合计，一站的主会话在 Claude 上、它派的子 Agent 在 DeepSeek 上时，合计记到谁名下都不对。
-    served: HashMap<String, Spent>,
+    served: HashMap<String, BTreeMap<String, Tokens>>,
     /// 最近开始的那一轮：子 Agent 的帧不一定带 `turn_id`，主会话一次只跑一轮，记到它上面。
     current: Option<String>,
-    /// 这个会话自己、它的子 Agent 最近一次调用去的模型，跨轮记着：一轮头一次调用就被打断时，它那一轮里
-    /// 一条 `step_end` 也没有。
-    last: [Option<String>; 2],
-}
-
-/// 一轮里见到的调用：按模型分的，以及自己的（0）、子 Agent 的（1）各合计多少，好跟 `usage_breakdown` 对。
-#[derive(Default)]
-struct Spent {
-    by_model: BTreeMap<String, Tokens>,
-    seen: [Tokens; 2],
 }
 
 impl Translator {
@@ -99,12 +89,13 @@ impl Translator {
                         (true, Some(c)) => c.clone(),
                         _ => turn,
                     };
-                    let u = Tokens::of(inner.get("usage").unwrap_or(&Value::Null));
-                    let who = usize::from(agent.is_some());
-                    let s = self.served.entry(at).or_default();
-                    s.by_model.entry(model.to_string()).or_default().add(&u);
-                    s.seen[who].add(&u);
-                    self.last[who] = Some(model.to_string());
+                    let u = inner.get("usage").unwrap_or(&Value::Null);
+                    self.served
+                        .entry(at)
+                        .or_default()
+                        .entry(model.to_string())
+                        .or_default()
+                        .add(&Tokens::of(u));
                 }
             }
             Some("turn_start") if agent.is_none() => {
@@ -165,7 +156,7 @@ impl Translator {
                 }),
                 None => {
                     self.started.remove(&turn);
-                    let by_model = self.split(&turn, inner.get("usage_breakdown"));
+                    let by_model = self.served.remove(&turn).unwrap_or_default();
                     out.push(Frame::TurnSettled {
                         turn,
                         end: match inner.get("stop_reason").and_then(Value::as_str) {
@@ -210,38 +201,6 @@ impl Translator {
             _ => {}
         }
         out
-    }
-
-    /// 这一轮按模型分的用量。`step_end` 漏掉的调用也补上：运行到头时流程打断最后一站的会话，那时 Agent
-    /// 交完活正发出下一次调用，服务商已经按整段提示词计了费，调用被打断就没有 `step_end`，用量却在合计里。
-    /// 自己的、子 Agent 的各按 `usage_breakdown` 对一次，差的记到它最近去的模型上——同一个会话的调用走的
-    /// 是同一条路由。附带调用（压缩、记忆、网页）不知道去了哪个模型，不拆。
-    fn split(&mut self, turn: &str, breakdown: Option<&Value>) -> BTreeMap<String, Tokens> {
-        let mut s = self.served.remove(turn).unwrap_or_default();
-        for (who, key) in ["own", "delegates"].into_iter().enumerate() {
-            let (Some(all), Some(model)) = (breakdown.and_then(|b| b.get(key)), &self.last[who])
-            else {
-                continue;
-            };
-            let gap = less(&Tokens::of(all), &s.seen[who]);
-            if gap != Tokens::default() {
-                s.by_model.entry(model.clone()).or_default().add(&gap);
-            }
-        }
-        s.by_model
-    }
-}
-
-fn less(a: &Tokens, b: &Tokens) -> Tokens {
-    Tokens {
-        input_tokens: a.input_tokens.saturating_sub(b.input_tokens),
-        output_tokens: a.output_tokens.saturating_sub(b.output_tokens),
-        cache_read_input_tokens: a
-            .cache_read_input_tokens
-            .saturating_sub(b.cache_read_input_tokens),
-        cache_creation_input_tokens: a
-            .cache_creation_input_tokens
-            .saturating_sub(b.cache_creation_input_tokens),
     }
 }
 
@@ -411,63 +370,6 @@ mod tests {
         assert!(
             matches!(&f[..], [Frame::TurnSettled { usage: Some(u), .. }] if u.by_model.is_empty())
         );
-    }
-
-    #[test]
-    fn a_call_cut_off_by_an_interrupt_is_counted_on_the_model_it_went_to() {
-        let mut t = Translator::default();
-        let step = |model: &str, input: u64| {
-            json!({"kind": "step_end", "usage": {"input_tokens": input, "output_tokens": 1},
-                   "served": {"provider": "p", "model": model}})
-        };
-        let sub = |e: Value| Tapped::Event {
-            turn: None,
-            event: json!({"kind": "subagent_progress", "agent_session_id": "a1", "event": e}),
-            text: None,
-        };
-        t.translate(ev("t1", json!({"kind": "turn_start"})));
-        t.translate(ev("t1", step("claude-x", 5)));
-        t.translate(sub(step("ds-x", 7)));
-        // 打断时自己的、子 Agent 的各有一次调用没有 step_end；附带调用本来就没有。
-        let f = t.translate(ev(
-            "t1",
-            json!({"kind": "turn_complete", "stop_reason": "cancelled",
-                   "usage": {"input_tokens": 145, "output_tokens": 2, "cache_creation_input_tokens": 35},
-                   "usage_breakdown": {
-                       "own": {"input_tokens": 25, "output_tokens": 1, "cache_creation_input_tokens": 35},
-                       "side": {"input_tokens": 100, "output_tokens": 0},
-                       "delegates": {"input_tokens": 20, "output_tokens": 1}}}),
-        ));
-        let [Frame::TurnSettled { usage: Some(u), .. }] = &f[..] else {
-            panic!("{f:?}")
-        };
-        let c = u.by_model["claude-x"];
-        assert_eq!(
-            (
-                c.input_tokens,
-                c.output_tokens,
-                c.cache_creation_input_tokens
-            ),
-            (25, 1, 35)
-        );
-        assert_eq!(u.by_model["ds-x"].input_tokens, 20);
-        // 附带调用那 100 不拆，留给合计。
-        let split: u64 = u.by_model.values().map(|t| t.input_tokens).sum();
-        assert_eq!(u.input_tokens - split, 100);
-        // 下一轮头一次调用就被打断：没有 step_end，记到这个会话上次去的模型。
-        t.translate(ev("t2", json!({"kind": "turn_start"})));
-        let f = t.translate(ev(
-            "t2",
-            json!({"kind": "turn_complete", "stop_reason": "cancelled", "usage": {"input_tokens": 9},
-                   "usage_breakdown": {"own": {"input_tokens": 9, "output_tokens": 0},
-                       "side": {"input_tokens": 0, "output_tokens": 0},
-                       "delegates": {"input_tokens": 0, "output_tokens": 0}}}),
-        ));
-        let [Frame::TurnSettled { usage: Some(u), .. }] = &f[..] else {
-            panic!("{f:?}")
-        };
-        assert_eq!(u.by_model.len(), 1);
-        assert_eq!(u.by_model["claude-x"].input_tokens, 9);
     }
 
     #[test]
