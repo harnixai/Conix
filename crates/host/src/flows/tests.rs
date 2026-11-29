@@ -40,6 +40,25 @@ fn handler(created: Arc<Mutex<Vec<String>>>) -> Handler {
                 "capabilities": ["session_settings", "config_explain"]}),
             "session.list" => json!({"sessions": []}),
             "project.status" => json!({"trust": "trusted"}),
+            // 升级前建的会话（options 不同）与另一个项目的同 id 会话。
+            "session.create"
+                if [
+                    session_id_of("flow:old@main"),
+                    session_id_of("flow:elsewhere@main"),
+                ]
+                .contains(&p["session_id"].as_str().unwrap().to_string()) =>
+            {
+                let elsewhere = p["session_id"] == session_id_of("flow:elsewhere@main");
+                return Err(RpcError::Remote {
+                    code: -32025,
+                    message: "session exists".into(),
+                    data: json!({"scene": "code", "session_kind": "primary",
+                        "project_root": if elsewhere { "/work/other" } else { PROJECT },
+                        "options_differ": ["settings"]}),
+                });
+            }
+            "session.get" => json!({"session_id": p["session_id"], "scene": "code",
+                "project_root": PROJECT, "created_at": "2026-11-01T10:00:00Z", "status": "inactive"}),
             "session.create" => {
                 let id = p["session_id"].as_str().unwrap().to_string();
                 let mut c = created.lock().unwrap();
@@ -189,6 +208,22 @@ async fn a_key_opens_the_same_session_and_another_spec_for_it_is_refused() {
     let (running, project) = r.hub.session_state(&a.id).unwrap();
     assert!(!running);
     assert_eq!(project.as_deref(), Some(PROJECT));
+}
+
+/// Conix 升级后重启，接着跑的运行再开它那一站的会话：options 跟建会话时的不同了（比如新版本给流程的会话
+/// 关了记忆），接回那个会话，不让这一站再也开不出来。另一个项目的同 id 会话照旧不认。
+#[tokio::test]
+async fn a_session_opened_before_an_upgrade_is_taken_back_with_its_own_options() {
+    let r = rig().await;
+    let host = ConixSessionHost::new(
+        r.hub.downgrade(),
+        std::sync::Arc::new(super::policy::RunPolicies::in_memory()),
+    );
+    let a = host.open(spec("flow:old@main")).await.unwrap();
+    assert_eq!(a.id, session_id_of("flow:old@main"));
+    assert!(a.existed, "接回的是原来那个会话");
+    assert!(r.hub.session_state(&a.id).is_some());
+    assert!(host.open(spec("flow:elsewhere@main")).await.is_err());
 }
 
 /// 站指定了模型（`executor.model`）：会话上记的就是它，不是实例的缺省——流程页的树、报告都按它写。

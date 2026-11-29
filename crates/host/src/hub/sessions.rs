@@ -60,12 +60,35 @@ impl Hub {
         if let Some(p) = project {
             params["project_root"] = json!(p);
         }
-        let r = self.call("session.create", params).await?;
+        let (r, existed) = match self.call("session.create", params).await {
+            Ok(r) => {
+                let existed = r["existing"].as_bool().unwrap_or(false);
+                (r, existed)
+            }
+            // 这个键的会话已经有了、只是建它时的 options 跟现在算出来的不同：多半是 Conix 升级前就在跑的运行，
+            // 重启后接着跑这一站。接回那个会话，用它建时的 options——运行的限制本来就在运行开始时定下、
+            // 此后不变；拒掉的话这一站就再也开不出会话。场景或项目不同是另一个会话，照旧报错。
+            Err(RpcError::Remote { code, data, .. })
+                if code == SESSION_EXISTS
+                    && data["options_differ"]
+                        .as_array()
+                        .is_some_and(|d| !d.is_empty())
+                    && data["scene"].as_str() == Some(scene)
+                    && data["project_root"].as_str() == project =>
+            {
+                tracing::warn!(session = session_id, differ = %data["options_differ"],
+                    "flow session reopened with the options it was created with");
+                let r = self
+                    .call("session.get", json!({"session_id": session_id}))
+                    .await?;
+                (r, true)
+            }
+            Err(e) => return Err(e),
+        };
         let id = str_field(&r, "session_id");
         for (field, requested, applied) in session_opts::clamped(&r) {
             tracing::warn!(session = %id, %field, %requested, %applied, "flow session option clamped by settings");
         }
-        let existed = r["existing"].as_bool().unwrap_or(false);
         let now = self.now();
         let known = self.0.st.locked().sessions.contains_key(&id);
         if !existed || !known {

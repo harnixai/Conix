@@ -126,6 +126,7 @@ const SESSION_BUSY: i64 = -32015;
 
 /// 协议 §9：没有这个会话。
 const SESSION_NOT_FOUND: i64 = -32000;
+const SESSION_EXISTS: i64 = -32025;
 
 /// 快照里带多少条历史：再早的翻页没有做，500 条足够接上下文。
 const HISTORY_TAIL: u64 = 500;
