@@ -425,6 +425,10 @@ impl St {
                         .collect(),
                 })
             }
+            SessionEvent::MemoryExtracted { usage } => {
+                s.usage.add(&map_usage(&usage));
+                self.upsert(sid, out);
+            }
             SessionEvent::TurnComplete {
                 stop_reason,
                 usage,
@@ -611,7 +615,8 @@ fn stop_reason_of(s: &str, message: Option<&str>) -> StopReason {
         "budget_exceeded" => StopReason::Budget(message.unwrap_or_default().to_string()),
         // 0.3 的文档叫 max_turns_reached，0.4 叫 max_turns，两个都认。
         "max_turns" | "max_turns_reached" => StopReason::MaxTurns,
-        "end_turn" | "stop_sequence" => StopReason::EndTurn,
+        // 宿主工具的回答结束了这一轮（流程交上的活被接受，Agix#114）：正常做完。
+        "end_turn" | "stop_sequence" | "ended_by_tool" => StopReason::EndTurn,
         "max_tokens" => StopReason::MaxTokens,
         "refusal" => StopReason::Refusal,
         "cancelled" | "interrupted" | "aborted" => StopReason::Cancelled,

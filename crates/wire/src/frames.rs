@@ -147,6 +147,12 @@ pub enum SessionEvent {
         #[serde(default)]
         message: Option<String>,
     },
+    /// 一轮结束之后的记忆提取调过模型（Agix#115），在 `turn_complete` 之后、两轮之间到。它的用量不在任何
+    /// 一轮的 `usage` 里，只有这一帧报。
+    MemoryExtracted {
+        #[serde(default)]
+        usage: Usage,
+    },
     Error {
         #[serde(default)]
         message: String,

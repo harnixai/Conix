@@ -189,6 +189,10 @@ impl Hub {
         let sync = {
             let mut meters = self.0.meters.locked();
             let Some(m) = meters.get_mut(session) else {
+                drop(meters);
+                if let SessionEvent::MemoryExtracted { usage } = ev {
+                    self.spent_after(session, billed(usage));
+                }
                 return;
             };
             match ev {
@@ -234,6 +238,12 @@ impl Hub {
                     m.tasks_at_base = m.tasks.clone();
                     false
                 }
+                // 轮末的提取不在那一轮的用量里，却在会话累计里：两边一起加，校准时才对得上。
+                SessionEvent::MemoryExtracted { usage } => {
+                    m.turns += billed(usage);
+                    m.base += billed(usage);
+                    false
+                }
                 _ => return,
             }
         };
@@ -242,6 +252,24 @@ impl Hub {
             let hub = self.clone();
             let session = session.to_string();
             tokio::spawn(async move { hub.meter_sync(&session).await });
+        }
+    }
+
+    /// 触发已经收尾（`turn_done` 收走了计数器）之后才到的用量：一轮的记忆提取在 `turn_complete` 之后才跑。
+    /// 作业的会话照样记进这个作业今天的账。
+    fn spent_after(&self, session: &str, tokens: u64) {
+        if tokens == 0 {
+            return;
+        }
+        let job = match self.0.st.locked().sessions.get(session).map(|s| &s.origin) {
+            Some(port::Origin::Job { job, .. }) => job.0.clone(),
+            _ => return,
+        };
+        let Ok(sched) = self.scheduler() else { return };
+        let today = day_of(self.now());
+        let _ = sched.store().locked().ledger().add(&today, &job, tokens);
+        if self.daily_exhausted(&self.guard_config()) {
+            self.exhaust();
         }
     }
 

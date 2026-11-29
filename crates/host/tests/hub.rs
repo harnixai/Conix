@@ -1466,6 +1466,47 @@ async fn the_daily_budget_stops_running_work_and_skips_the_rest() {
     );
 }
 
+/// 轮末的记忆提取在 `turn_complete` 之后才到（Agix#115）：触发已经收尾，它的用量照样记进会话、记进作业今天的账。
+#[tokio::test(start_paused = true)]
+async fn what_memory_extraction_spends_after_the_turn_is_counted_too() {
+    let (mut r, _now) = rig_clocked(Box::new(default_handler)).await;
+    r.hub.set_guard_config(guarded(|g| g.daily_tokens = 1_000));
+    let job = save_job(&r, simple_job("nightly", "跑测试")).await;
+    run_now(&r, &job.id).await;
+    r.frame("new1", json!({"kind":"turn_start"}));
+    r.frame(
+        "new1",
+        json!({"kind":"turn_complete","stop_reason":"end_turn","usage":{"input_tokens":500,"output_tokens":100}}),
+    );
+    let ev = r.events().await;
+    assert!(outcomes(&ev).contains(&port::JobOutcome::Done), "{ev:?}");
+    assert!(
+        !ev.iter()
+            .any(|e| matches!(e, Event::Notice { text, .. } if text.contains("budget"))),
+        "{ev:?}"
+    );
+    r.frame(
+        "new1",
+        json!({"kind":"memory_extracted","turn_id":"t1","outcome":"saved","saved":1,
+               "usage":{"input_tokens":450,"output_tokens":50}}),
+    );
+    let ev = r.events().await;
+    let last = ev
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::SessionUpserted(s) if s.id.0 == "new1" => Some(s.clone()),
+            _ => None,
+        })
+        .expect("the session's usage changed");
+    assert_eq!((last.usage.input, last.usage.output), (950, 150));
+    assert!(
+        ev.iter()
+            .any(|e| matches!(e, Event::Notice { text, .. } if text.contains("budget"))),
+        "1100 of 1000 today: {ev:?}"
+    );
+}
+
 /// 连续失败到了上限：在这台机器上停用，标出来；启用时清掉。
 #[tokio::test]
 async fn repeated_failures_disable_the_job_on_this_machine() {
