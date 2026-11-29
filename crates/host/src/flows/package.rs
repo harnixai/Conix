@@ -963,6 +963,9 @@ mod tests {
         out
     }
 
+    /// 内置 xforge 的 `bundle.yaml` 写的 `requires.conix`（`examples/xforge/.conix/flows/xforge/bundle.yaml`）。
+    const XFORGE_REQUIRES: &str = ">=0.1.11";
+
     #[test]
     fn the_builtin_xforge_exports_and_imports_into_another_project() {
         let a = project();
@@ -973,7 +976,8 @@ mod tests {
         assert_eq!(manifest.bundle.name, "xforge");
         assert_eq!(manifest.conix.version, conix_version());
         assert_eq!(manifest.conix.build, BUILD);
-        assert_eq!(manifest.requires.conix, format!(">={}", conix_version()));
+        // 包要求的是 `bundle.yaml` 写的那个，不跟着 Conix 的版本走：发布不改包，包照样给老一点的 Conix 用。
+        assert_eq!(manifest.requires.conix, XFORGE_REQUIRES);
         let text = manifest_text(&z).unwrap();
         assert!(!text.contains("/Users") && !text.contains("home"), "{text}");
         let r = import(&z, b.path(), &opts(false)).unwrap();
@@ -1158,7 +1162,7 @@ mod tests {
                 all[0].1 = t.replacen(from, &to, 1).into_bytes();
             });
         };
-        remake(&format!(">={}", conix_version()), ">=99.0.0".into());
+        remake(XFORGE_REQUIRES, ">=99.0.0".into());
         let e = import(&bad, b.path(), &opts(false)).unwrap_err();
         assert!(e.contains("99.0.0") && e.contains("newer"), "{e}");
         remake(
