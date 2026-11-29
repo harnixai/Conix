@@ -911,6 +911,31 @@ fn flaky() -> (Arc<Hooked<MemStore>>, Arc<AtomicUsize>) {
     (Arc::new(store), conflicts)
 }
 
+/// A run's bookkeeping holds out through a burst of commits: a turn's tokens, counted as a station's
+/// gates commit one after another, used to be lost after five conflicts in a row.
+#[tokio::test(start_paused = true)]
+async fn a_turns_tokens_are_counted_through_a_burst_of_conflicts() {
+    let (store, conflicts) = flaky();
+    let eng =
+        Engine::new(store.clone(), Arc::new(all_packs())).with_clock(Arc::new(FixedClock(T0)));
+    let o = eng
+        .create(
+            CreateIn {
+                flow: "ok".into(),
+                subject: "s".into(),
+                ..Default::default()
+            },
+            me(),
+        )
+        .await
+        .unwrap();
+    let run = o.value["run"].as_str().unwrap().to_string();
+    conflicts.store(DEFAULT_RETRIES - 1, Ordering::SeqCst);
+    let u = harnix_flow::Usage { input_tokens: 43_093, ..Default::default() };
+    eng.account(&run, None, u).await.unwrap();
+    assert_eq!(eng.record(&run).await.unwrap().usage_other.input_tokens, 43_093);
+}
+
 #[tokio::test]
 async fn a_conflict_yields_no_events_and_a_retry_yields_them_once() {
     let (store, conflicts) = flaky();

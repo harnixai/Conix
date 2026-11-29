@@ -30,8 +30,9 @@ use super::{FlowError, Result};
 
 /// The lease an auto-claimed task gets, unless [`Engine::with_lease_ms`] says otherwise.
 pub const DEFAULT_LEASE_MS: u64 = 10 * 60 * 1000;
-/// How often an operation is recomputed after a rev conflict before giving up.
-pub const DEFAULT_RETRIES: usize = 5;
+/// How often an operation is recomputed after a rev conflict before giving up, pausing a little
+/// longer before each try ([`back_off`]): together some quarter of a second.
+pub const DEFAULT_RETRIES: usize = 10;
 /// The longest lease anyone gets, whatever they ask for: a day.
 pub const MAX_LEASE_MS: u64 = 24 * 60 * 60 * 1000;
 /// How deep child runs may nest; a deeper spawn fails its task.
@@ -183,6 +184,7 @@ macro_rules! transact {
                     if tries >= eng.retries {
                         break Err(FlowError::Conflict(m));
                     }
+                    $crate::kernel::engine::back_off(tries).await;
                 }
                 Err(e) => break Err(e),
             }
@@ -191,6 +193,17 @@ macro_rules! transact {
 }
 // The operations of `items.rs` and `handin.rs` are transactions like these.
 pub(crate) use transact;
+
+/// The pause before a transaction that lost to a concurrent commit tries again: 2 ms, doubling, at
+/// most 50. Not straight away: a station's gates commit one after another for some 150 ms, and a
+/// turn that settles then (a hand-in ends it) lost five tries in a row to them, its tokens with
+/// it. Outside a Tokio runtime (the kernel alone) it tries again at once.
+pub(crate) async fn back_off(tries: usize) {
+    let ms = (2u64 << (tries.saturating_sub(1)).min(5)).min(50);
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+    }
+}
 
 fn invalid<T>(m: impl Into<String>) -> Result<T> {
     Err(FlowError::Invalid(m.into()))

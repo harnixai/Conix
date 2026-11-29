@@ -88,6 +88,12 @@ pub(crate) async fn settle(rn: &Arc<Runner>, run: &str, what: &str, r: crate::Re
             apply(rn, Some(run), o).await;
             true
         }
+        // Out of retries against concurrent commits: what it would have written is lost, which the
+        // other refusals (a claim taken back, a run over) are not.
+        Err(e @ crate::FlowError::Conflict(_)) => {
+            tracing::warn!(run, what, error = %e, "not applied: lost to concurrent commits");
+            false
+        }
         Err(e) => {
             tracing::debug!(run, what, error = %e, "not applied");
             false

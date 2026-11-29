@@ -54,4 +54,5 @@ workspace 的成员。为什么分叉、改成什么样见 `docs/design/flows.md
 | 门禁结果回写撞上并发提交：第一次记 debug，再撞才 warn（同一站的门禁一起判完、一起提交，撞一次是常事；结果是重交、不是重跑） | — | — | 否（只是日志的级别） |
 | 开发用的换钉：`Engine::repin`（换成包现在的定义与部件，留设置与各站记录；进过的站没了就拒；事件 `run.repinned`） | flows.md §7.15 | — | codix-18（#83） |
 | 用量按模型拆：`Usage::by_model`（`Tokens`，调用实际去的模型，宿主从 `step_end.served` 记），`Usage` 不再是 `Copy`；运行结束时关会话先等它这一轮收尾、记上用量（`dispatch::close_session`、`RunnerState::turning`，主会话的看守在运行结束后等这一轮记完再走），自己会话的任务被打断的那一轮也记（`turns::carry`）——最后一站在轮中交活，以前这一轮的用量总丢；`ScriptedHost::interrupted_turns_spend` | — | — | codix-17（#82） |
+| 冲突重试之间停一下（`engine::back_off`：2 ms 起翻倍、至多 50 ms），`DEFAULT_RETRIES` 5 → 10：交活即结束这一轮后，这一轮收尾正赶上这一站的门禁一条条提交，记用量连撞五次丢了；重试用完时 `settle` 记 warn | — | — | codix-17（#82） |
 | 交上的活被接受，这一轮随回答结束：`ToolReply::end_turn`（`ToolReply::ending`），`flow_submit` 被接受时设上，宿主据此让引擎不再调模型；协议与工具说明改成"被接受就结束这一轮，别的先做完" | flows.md §6.4 | — | codix-08（#73） |
