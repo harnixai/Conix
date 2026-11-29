@@ -224,6 +224,23 @@ pub(crate) fn options_of(spec: &OpenSpec, policy: Option<&RunPolicy>) -> Value {
     o
 }
 
+/// 会话的审计记录（telemetry）写到哪：`project_root` 不是实例的项目（运行的 worktree、没有项目的运行的目录）时，
+/// 写进实例项目的 `.conix/state/telemetry/`。引擎缺省按 `project_root` 放，跟着 worktree 一起删掉，事后查一站
+/// 做了什么就没了。在实例项目里的会话照引擎的缺省，不写。
+fn telemetry_of(instance: &str, project_root: Option<&str>, session: &str) -> Option<String> {
+    let root = project_root?;
+    if std::path::Path::new(root) == std::path::Path::new(instance) {
+        return None;
+    }
+    Some(
+        client::ProjectState::new(std::path::Path::new(instance))
+            .telemetry_dir()
+            .join(format!("{session}.jsonl"))
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
 fn host_error(e: RpcError) -> HostError {
     match e {
         RpcError::Remote { code, message, .. } => match code {
@@ -261,12 +278,17 @@ impl SessionHost for ConixSessionHost {
             .project_root
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned());
+        let sid = session_id_of(&spec.key);
+        let mut options = options_of(&spec, policy.as_ref());
+        if let Some(out) = telemetry_of(hub.project(), project.as_deref(), &sid) {
+            options["telemetry"] = json!({"output": out});
+        }
         let (id, existed) = hub
             .open_flow_session(
-                &session_id_of(&spec.key),
+                &sid,
                 &spec.profile,
                 project.as_deref(),
-                options_of(&spec, policy.as_ref()),
+                options,
                 origin,
                 title,
             )
@@ -448,6 +470,16 @@ mod tests {
                 "Read(/p/.wkts/c2/**)"
             ])
         );
+    }
+
+    #[test]
+    fn a_session_outside_the_instance_project_keeps_its_telemetry_there() {
+        assert_eq!(
+            telemetry_of("/p", Some("/p/.wkts/r1"), "S1").as_deref(),
+            Some("/p/.conix/state/telemetry/S1.jsonl")
+        );
+        assert_eq!(telemetry_of("/p", Some("/p"), "S1"), None);
+        assert_eq!(telemetry_of("/p", None, "S1"), None);
     }
 
     #[test]

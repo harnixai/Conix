@@ -400,12 +400,13 @@ conix（一个二进制）
 | `tool_use_start` / `tool_use` / `tool_progress` / `tool_result` | `ToolStarted` / `ToolInput`（按工具名摘要参数）/ `ToolProgress` / `ToolFinished` |
 | 工具名为 `TodoWrite` 的 `tool_use` | 另推 `TodosChanged` |
 | `prompt` / `prompt_resolved` | `PromptPending` / `PromptResolved`，会话状态随之在 Waiting 与 Running 间变。子 Agent 问的，帧上的 `task_id` 指出是哪件任务，提问注明来源；没带的再看任务的 `waiting_for` |
-| `turn_complete` / `error` 帧或 `run_turn` 的错误响应 | `TurnEnded` / `TurnFailed` |
+| `turn_complete` / `error` 帧或 `run_turn` 的错误响应 | `TurnEnded` / `TurnFailed`；`stop_reason: ended_by_tool`（宿主工具的回答结束了这一轮）算正常结束 |
+| `memory_extracted` | 不推事件：它的 `usage` 加进会话的用量（`SessionUpserted`），作业的会话再记进当天的账。它在 `turn_complete` 之后才到，不在任何一轮的 `usage` 里 |
 | `user_message_delivered` / `user_messages_returned` | `SteerDelivered` / `SteerReturned` |
 | `task_started` / `task_updated` / `task_finished` / `task_progress` | `TaskUpserted` / `TaskOutput` |
 | `compact_started` / `compact` / `compact_ended` | `Compacting` / `Compacted` / `CompactEnded{outcome, reason}`：自动（到阈值、请求太大）与手动（`/compact`）的压缩都有开始帧，之后恰好一个收尾；子 Agent 的经 `subagent_progress` 落在它的侧链上 |
 | `goal_changed` / `skills_changed` / `notification` | `GoalChanged` / `CommandsChanged` / `Notice` |
-| `host_tool_call` | 由 `Hub` 自己执行（宿主工具，§8.5），`session.respondToolCall` 作答 |
+| `host_tool_call` | 由 `Hub` 自己执行（宿主工具，§8.5），`session.respondToolCall` 作答；回答要这一轮就此结束时带 `end_turn`（流程交上的活被接受，flows.md §6.4） |
 | `daemon.event` 的 `turn_started` / `turn_completed` / `session_*` | `SessionUpserted` / `SessionRemoved` |
 | `Submit{mode}` | `session.run_turn{on_busy}`：`run_turn` 是长调用，`Hub` 另起任务等它，命令立刻回 `Submitted` |
 | `Watch` | `session.subscribe{resume: true}` → `session.history`（最后 500 条）→ `session.goal` / `session.tasks`，拼成 `Watched` |
@@ -477,6 +478,7 @@ jobs:
 - **用量口径**（`port::Usage::billed`）：未命中缓存的输入 + 缓存写入 + 输出，缓存命中不计，与 Agix 的预算、配额一致。
   单次上限、每日额度、作业页与 `job_history` 都用它；会话页、流程页的 token 仍是全部。作业页的旧记录不改写，口径与新记录不同。
   计数平时按 `step_end` 与后台任务的累计估，一轮结束用 `turn_complete.usage`（0.4 起含子 Agent、团队成员与旁路调用）校准，只增不减。
+  轮末的记忆提取不在那一轮里，`memory_extracted` 到时另加；那时触发多半已经收尾，照会话的作业记进当天的账。
 - **单次 token 交给引擎**：简单作业的 `max_tokens` 下发为会话的 `session.token_budget`，引擎在每次调用前按剩余拦，
   不会像事后数帧那样冲过头；一轮以 `budget_exceeded` 结束就记 `Stopped{budget}`，与 Conix 自己数到超额一样。
   一次触发就是一个新会话，会话预算即这次触发的预算。流程作业仍按运行累计。
@@ -546,8 +548,12 @@ schema；`job_validate` 不落盘，回下 5 次触发时刻与护栏的实际�
     `Origin::FlowStation`，主会话的站记作 `@main`。实例只有一个，站里写的 `instance` / `template` /
     `space` 拒开。
     - **为什么关掉记忆**：一站怎么做由流程的规则与 skill 定，不随攒下的记忆变，同一份流程每次才跑得一样。
-      轮末的记忆提取每轮都带着整段对话调一次模型，用量不进那一轮（Agix#115）。worktree 里的站更是两头落空：
+      轮末的记忆提取每轮都带着整段对话调一次模型，用量不进那一轮（Agix#115）。只关提取（`memory.extract`）不够：召回一样让
+      同一份流程随攒下的东西变。worktree 里的站更是两头落空：
       项目记忆按 `project_root` 找，读的是 worktree 里空的那份，写的跟着 worktree 删掉。
+    - **worktree 里的会话的审计记录**：Agix 缺省把 telemetry 放在 `project_root` 的 `.conix/state/telemetry/`，worktree 删掉
+      就跟着没了。`project_root` 不是实例的项目时，`options.telemetry.output` 指回实例项目的那个目录，文件名照旧是会话 id。
+      scratchpad 照旧留在 worktree 里，它本来就是一站做活用的草稿。
     - **建会话时 options 变了**：同一个键的会话已有、只是建它时的 options 跟现在算出的不同（`SESSION_EXISTS`
       带 `options_differ`，多半是升级前就在跑的运行），接回那个会话、用它原来的 options，与运行的限制
       开跑时定下、此后不变一致；场景或项目不同照旧报错。

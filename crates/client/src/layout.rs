@@ -125,6 +125,11 @@ impl ProjectState {
         self.project.join(PROJECT_DIR)
     }
 
+    /// `state/telemetry/`：Agix 放会话审计记录的地方（布局归 Agix），流程在 worktree 里的会话也指到这里。
+    pub fn telemetry_dir(&self) -> PathBuf {
+        self.data_dir().join("state").join("telemetry")
+    }
+
     /// `state/conix/`。
     pub fn dir(&self) -> PathBuf {
         self.data_dir().join("state").join("conix")
