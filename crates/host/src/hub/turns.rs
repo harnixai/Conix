@@ -16,15 +16,11 @@ impl Hub {
                 name,
                 input,
             } => {
-                let (content, is_error) = match self.host_tool(&rpc_session, &name, &input).await {
-                    Ok(c) => (c, false),
-                    Err(e) => (e, true),
-                };
+                let result = tool_result(self.host_tool(&rpc_session, &name, &input).await);
                 let _ = self
                     .call(
                         "session.respondToolCall",
-                        json!({"session_id": rpc_session, "call_id": call_id,
-                               "result": {"content": content, "is_error": is_error}}),
+                        json!({"session_id": rpc_session, "call_id": call_id, "result": result}),
                     )
                     .await;
             }
@@ -275,5 +271,36 @@ impl Hub {
             self.emit_events(events);
             self.after_finish(&job);
         }
+    }
+}
+
+/// `session.respondToolCall` 的 `result`。
+fn tool_result(a: Answer) -> Value {
+    let (content, is_error) = match a.result {
+        Ok(c) => (c, false),
+        Err(e) => (e, true),
+    };
+    json!({"content": content, "is_error": is_error, "end_turn": a.end_turn})
+}
+
+#[cfg(test)]
+mod tool_result_tests {
+    use super::*;
+
+    #[test]
+    fn a_hand_in_taken_ends_the_turn_and_a_refusal_does_not() {
+        let taken = tool_result(Answer {
+            result: Ok("Accepted.".into()),
+            end_turn: true,
+        });
+        assert_eq!(
+            taken,
+            json!({"content": "Accepted.", "is_error": false, "end_turn": true})
+        );
+        let refused = tool_result(Err("Not accepted.".to_string()).into());
+        assert_eq!(
+            refused,
+            json!({"content": "Not accepted.", "is_error": true, "end_turn": false})
+        );
     }
 }

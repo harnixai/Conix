@@ -1175,7 +1175,7 @@ impl FlowPort for Flows {
         scope: &Scope,
         name: &str,
         input: &Value,
-    ) -> Option<Result<String, String>> {
+    ) -> Option<crate::hub::Answer> {
         tools::call(self, rpc, scope, name, input).await
     }
 

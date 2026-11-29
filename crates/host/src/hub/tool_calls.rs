@@ -12,27 +12,34 @@ impl Hub {
         name: &str,
         input: &Value,
     ) -> Result<String, String> {
-        self.host_tool(session, name, input).await
+        self.host_tool(session, name, input).await.result
     }
 
-    pub(super) async fn host_tool(
-        &self,
-        rpc: &str,
-        name: &str,
-        input: &Value,
-    ) -> Result<String, String> {
+    pub(super) async fn host_tool(&self, rpc: &str, name: &str, input: &Value) -> Answer {
         let scope = {
             let st = self.0.st.locked();
             tools::scope_of(st.sessions.get(rpc).map(|s| &s.origin))
         };
         if scope == tools::Scope::None {
-            return Err("this session is not one of this Conix instance's sessions".into());
+            return Err("this session is not one of this Conix instance's sessions".to_string())
+                .into();
         }
         if let Some(f) = self.flows()
-            && let Some(r) = f.tool(rpc, &scope, name, input).await
+            && let Some(a) = f.tool(rpc, &scope, name, input).await
         {
-            return r;
+            return a;
         }
+        self.own_tool(scope, rpc, name, input).await.into()
+    }
+
+    /// 宿主自己的那些（会话、作业、配置……）：回答都不结束这一轮。
+    async fn own_tool(
+        &self,
+        scope: tools::Scope,
+        rpc: &str,
+        name: &str,
+        input: &Value,
+    ) -> Result<String, String> {
         let port_err = |e: PortError| e.to_string();
         if tools::WORK_TOOLS.contains(&name) {
             return self.work_tool(&scope, name, input).await;

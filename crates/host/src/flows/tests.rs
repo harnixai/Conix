@@ -718,6 +718,7 @@ async fn a_person_runs_a_writing_command_outside_a_run_and_a_model_only_a_readin
             )
             .await
             .expect("routed")
+            .result
         }
     };
     assert!(call(json!(["list"])).await.unwrap().contains("no notes"));

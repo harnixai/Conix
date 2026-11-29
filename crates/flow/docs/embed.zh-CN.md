@@ -235,7 +235,7 @@ opened_with)`。运行把它记在键上（`BoundSession { id, opened_with }`）
 
 每个流程会话都有流程自己的三个工具——`flow_state`、`flow_submit {output}`、`flow_propose {kind, to?, reason}`——由宿主注册给
 会话（`OpenSpec::tools` 带着它们的 spec；没有派工器时 `runner::tool_specs()` 也给），每次调用转给
-`Runner::tools().call(session, tool, input)`，带上会话 id：派工器找到这个会话在做的任务，用文本答（`ToolReply { text, is_error }`）。
+`Runner::tools().call(session, tool, input)`，带上会话 id：派工器找到这个会话在做的任务，用文本答（`ToolReply { text, is_error, end_turn }`）。
 Harnix 把它的每个场景包成 `flow-<场景>`，加上这三个工具；走引擎 RPC 的宿主把它们注册为会话的宿主工具，同样答每次调用。
 
 任务的权限问句由派工器来答：宿主开会话时要让 `OpenSpec::asks` 里的工具（每个守住的工具和流程的权限点名的每个工具；
@@ -495,6 +495,9 @@ Conix 在 Harnix 0.4.7 分叉了这个库，先把站的治理（门禁、确认
   宿主在一轮的 `TurnSettled.usage` 里按引擎每次调用的 `served` 填（会话自己的调用与它的子 Agent 的）；说不出去了哪的（旁路调用）不在里面，
   所以各项加起来可以少于合计。运行结束时关会话先等（至多 30 秒）它这一轮收尾、记上用量：最后一个任务在轮中交活，这一轮的用量随它收尾才到。
   自己会话的任务做完后被打断的那一轮也记。**`ScriptedHost::interrupted_turns_spend(u)`** 让被打断的轮像引擎的那样稍后才收尾、带着 `u`。
+- **交上的活被接受就结束这一轮**：`flow_submit` 被接受时 **`ToolReply::end_turn`** 为真，宿主让这一轮随这个回答结束、不再调模型
+  （走引擎 RPC 的：工具结果的 `end_turn`）。不结束的话，最后一站的那一轮在运行关闭时被打断：白付一整段提示词，结局还是 `cancelled`。
+  不理这个标记的宿主与以前一样。
 
 ### `FLOW_API_VERSION = 1`
 

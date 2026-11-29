@@ -571,6 +571,7 @@ const RUNNER: &[(&str, &str)] = &[
     ("Changed.substantive", "bool"),
     ("ToolReply.text", "String"),
     ("ToolReply.is_error", "bool"),
+    ("ToolReply.end_turn", "bool"),
     ("Turn::Ends", "{output:Option<Value>}"),
     ("Turn::Runs", ""),
     ("Turn::Asks", "{tool:String,paths:Vec<String>,input:Value,then:Box<Turn>}"),

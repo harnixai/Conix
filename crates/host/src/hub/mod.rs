@@ -57,7 +57,7 @@ pub(crate) trait FlowPort: Send + Sync {
         scope: &tools::Scope,
         name: &str,
         input: &Value,
-    ) -> Option<Result<String, String>>;
+    ) -> Option<Answer>;
     /// 流程作业的一次触发：启动一次运行，回运行 ID 与主题。
     async fn start_for_job(
         &self,
@@ -86,6 +86,23 @@ pub(crate) trait FlowPort: Send + Sync {
     async fn rerun(&self, run: &str) -> Result<port::RunSummary, String>;
     /// 一次运行的过程目录（流程库的投影、`conix-report.json`）。
     fn process_dir(&self, run: &str) -> Option<std::path::PathBuf>;
+}
+
+/// 宿主工具的一次回答。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Answer {
+    pub result: Result<String, String>,
+    /// 这一轮随这个回答结束，不再调模型（`respondToolCall` 的 `end_turn`）：交上的活被接受了。
+    pub end_turn: bool,
+}
+
+impl From<Result<String, String>> for Answer {
+    fn from(result: Result<String, String>) -> Self {
+        Self {
+            result,
+            end_turn: false,
+        }
+    }
 }
 
 /// 作业起的一次还没结束的运行。

@@ -28,19 +28,28 @@ pub const TOOL_SUBMIT: &str = "flow_submit";
 pub const TOOL_PROPOSE: &str = "flow_propose";
 pub const TOOL_COMMAND: &str = "flow_command";
 
-/// What a tool answers: text for the model, and whether it is an error.
+/// What a tool answers: text for the model, whether it is an error, and whether the turn is over
+/// with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolReply {
     pub text: String,
     pub is_error: bool,
+    /// The host ends the calling turn with this answer, no model call after it. A hand-in that is
+    /// taken: what the model would say next goes nowhere, and the task's turn is over once its
+    /// work is in — the last station's turn especially, its run closing under it. Left running,
+    /// the turn was stopped mid-call: a whole prompt paid for nothing, settled `cancelled`.
+    pub end_turn: bool,
 }
 
 impl ToolReply {
     pub(crate) fn text(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: false }
+        Self { text: text.into(), is_error: false, end_turn: false }
     }
     pub(crate) fn error(text: impl Into<String>) -> Self {
-        Self { text: text.into(), is_error: true }
+        Self { text: text.into(), is_error: true, end_turn: false }
+    }
+    pub(crate) fn ending(text: impl Into<String>) -> Self {
+        Self { text: text.into(), is_error: false, end_turn: true }
     }
 }
 
@@ -109,8 +118,8 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: TOOL_SUBMIT.into(),
             description: "Hand in this task's output: one JSON value satisfying the station's output contract. \
-                 Problems come back for you to fix; submit again until it is accepted. You may submit \
-                 again until the station passes; the last submission counts."
+                 Problems come back for you to fix; submit again until it is accepted. An accepted \
+                 submission ends your turn: do everything else first."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -296,9 +305,9 @@ async fn submit(rn: &std::sync::Arc<Runner>, b: &Binding, session: &SessionId, i
                     return ToolReply::error("Not accepted: your claim on this task is no longer current; stop working on it.")
                 }
             }
-            ToolReply::text(format!(
+            ToolReply::ending(format!(
                 "Accepted. Station `{}` is now {}. If it is still working, others' tasks or its checks \
-                 are outstanding; your part is done unless you want to improve your output.",
+                 are outstanding; your part is done.",
                 b.station,
                 status.as_str().unwrap_or("unknown")
             ))
@@ -476,6 +485,8 @@ mod tests {
         assert!(nowhere.is_error && nowhere.text.contains("names no station to go back to"), "{}", nowhere.text);
         let taken = rn.tools().call(&id, TOOL_SUBMIT, json!({"output": {"n": 1}})).await;
         assert!(!taken.is_error && taken.text.starts_with("Accepted. Station `a` is now passed"), "{}", taken.text);
+        // Taken: the turn ends with it; a refusal leaves the session to fix and hand in again.
+        assert!(taken.end_turn && !refused.end_turn);
         let rec = rn.engine().record(&b.run).await.unwrap();
         assert_eq!(rec.stations["a"].status, StationStatus::Passed);
         // The station moved on without it: not taken.

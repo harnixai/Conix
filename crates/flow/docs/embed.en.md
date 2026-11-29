@@ -319,7 +319,7 @@ Every flow session has three tools of the flow's own — `flow_state`, `flow_sub
 `flow_propose {kind, to?, reason}` — which the host registers to the session (`OpenSpec::tools`
 carries their specs; `runner::tool_specs()` gives them without a runner) and answers by routing
 each call to `Runner::tools().call(session, tool, input)` with the session's id: the runner finds
-the task the session serves and answers in text (`ToolReply { text, is_error }`). Harnix wraps
+the task the session serves and answers in text (`ToolReply { text, is_error, end_turn }`). Harnix wraps
 each of its scenes as `flow-<scene>` with the three tools added; a host over an engine's RPC
 registers them as the session's host tools and answers each call the same way.
 
@@ -665,6 +665,10 @@ is so as not to collide with Harnix's own next one; what changes for a host is l
   its turn to settle and be counted: the last task hands in mid-turn and the turn's tokens come with its settlement. A
   task's own session interrupted after it is over has that turn counted too. **`ScriptedHost::interrupted_turns_spend(u)`**
   makes interrupted turns settle late with `u` spent, as an engine's do.
+- **A hand-in taken ends the turn**: **`ToolReply::end_turn`** is set on an accepted `flow_submit`. The host ends the
+  calling turn with that answer, no model call after it (an engine over RPC: the tool result's `end_turn`). Left running,
+  the turn of a run's last station is stopped mid-call when the run closes: a whole prompt paid for nothing, and the turn
+  settles `cancelled`. A host that ignores the flag is no worse off than before.
 
 ### `FLOW_API_VERSION = 1`
 

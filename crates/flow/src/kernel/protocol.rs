@@ -309,8 +309,9 @@ pub fn render(t: &TaskContext) -> String {
     }
     match t.delivery {
         Delivery::FlowSubmit => s.push_str(
-            "- Submit with `flow_submit {output}` once the work is done. You may submit again until \
-             the station is passed; the last submission counts. Check what is still missing with \
+            "- Submit with `flow_submit {output}` once the work is done; an accepted submission ends \
+             your turn, so do everything else first. A refused one says what to fix: fix it and submit \
+             again. Check what is still missing with \
              `flow_state`, not by your own judgement.\n",
         ),
         Delivery::StructuredOutput => s.push_str(&format!(

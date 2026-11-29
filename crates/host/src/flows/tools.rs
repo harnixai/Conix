@@ -14,6 +14,7 @@ use harnix_flow::{Actor, RunStatus};
 use serde_json::{Value, json};
 
 use super::Flows;
+use crate::hub::Answer;
 use crate::hub::tools::Scope;
 
 /// 说给模型：`flow` 参数也收 `#n`。
@@ -91,7 +92,7 @@ pub(crate) async fn call(
     scope: &Scope,
     name: &str,
     input: &Value,
-) -> Option<Result<String, String>> {
+) -> Option<Answer> {
     let session: SessionId = rpc.to_string();
     if f.runner.tools().specs().iter().any(|s| s.name == name) {
         // 主会话没有任务可绑，`flow_command` 要靠项目找包（库只认读的子命令给模型）。
@@ -105,7 +106,10 @@ pub(crate) async fn call(
                 Some(std::path::Path::new(&f.project)),
             )
             .await;
-        return Some(if r.is_error { Err(r.text) } else { Ok(r.text) });
+        return Some(Answer {
+            result: if r.is_error { Err(r.text) } else { Ok(r.text) },
+            end_turn: r.end_turn,
+        });
     }
     let author = f.author.get()?;
     let spec = author.specs().iter().find(|s| s.name == name)?;
@@ -127,7 +131,8 @@ pub(crate) async fn call(
             let r = author.call(&session, name, input, &by).await;
             if r.is_error { Err(r.text) } else { Ok(r.text) }
         }
-        .await,
+        .await
+        .into(),
     )
 }
 
