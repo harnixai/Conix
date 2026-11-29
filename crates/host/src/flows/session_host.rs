@@ -185,6 +185,11 @@ pub(crate) fn options_of(spec: &OpenSpec, policy: Option<&RunPolicy>) -> Value {
                 [format!("Read({p})"), format!("Read({p}/**)")]
             }))
             .collect(),
+        // 流程的会话不用记忆。一站怎么做由流程的规则与 skill 定，不该随攒下的记忆变，同一份流程每次才跑得
+        // 一样；轮末的提取每轮都带着整段对话调一次模型，用量还不进这一轮（harnixai/Agix#115）。在 worktree
+        // 里的站更是两头落空：项目记忆按 `project_root` 找，读的是 worktree 里空的那份，写进去的跟着 worktree
+        // 删掉。Agix 能单独关提取之后，召回要不要留再看。
+        memory: Some(false),
         ..SessionSettings::default()
     };
     let mut o = json!({
@@ -455,6 +460,10 @@ mod tests {
         assert_eq!(p["mode"], TASK_PERMISSION_MODE);
         assert_eq!(p["ask"], json!(["Write", "Bash(git:*)"]));
         assert!(p.get("allow").is_none(), "放行的写在 cli 层，会话层只收紧");
+        assert_eq!(
+            o["settings"]["memory"]["enabled"], false,
+            "流程的会话不用记忆"
+        );
         for old in ["permission_mode", "permission_rules", "effort"] {
             assert!(o.get(old).is_none(), "0.4 不认 options.{old}");
         }

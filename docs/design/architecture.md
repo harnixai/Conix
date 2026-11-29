@@ -542,9 +542,15 @@ schema；`job_validate` 不落盘，回下 5 次触发时刻与护栏的实际�
   - `open`：会话 id 由派工器的键算出（键的 v5 UUID，照引擎的写法写成 BASE58），`session.create` 带
     `session_id`——同一个键再开，实例重启之后也一样，是同一个会话；`options` 只由 spec 定（权限模式
     `acceptEdits`、spec 的 `asks` 变成 `ask` 规则、模型、effort、`output_schema`、流程自己的三个工具
-    `flow_state` / `flow_submit` / `flow_propose` 作为这个会话的 `host_tools`）。归属记作
+    `flow_state` / `flow_submit` / `flow_propose` 作为这个会话的 `host_tools`，记忆关掉）。归属记作
     `Origin::FlowStation`，主会话的站记作 `@main`。实例只有一个，站里写的 `instance` / `template` /
     `space` 拒开。
+    - **为什么关掉记忆**：一站怎么做由流程的规则与 skill 定，不随攒下的记忆变，同一份流程每次才跑得一样。
+      轮末的记忆提取每轮都带着整段对话调一次模型，用量不进那一轮（Agix#115）。worktree 里的站更是两头落空：
+      项目记忆按 `project_root` 找，读的是 worktree 里空的那份，写的跟着 worktree 删掉。
+    - **建会话时 options 变了**：同一个键的会话已有、只是建它时的 options 跟现在算出的不同（`SESSION_EXISTS`
+      带 `options_differ`，多半是升级前就在跑的运行），接回那个会话、用它原来的 options，与运行的限制
+      开跑时定下、此后不变一致；场景或项目不同照旧报错。
   - `watch`：`Hub` 把看着的会话的帧原样再分一路（`Hub::tap`），翻成派工器的 `Frame`（`flows/frames.rs`）：
     一轮的开始带起它的那句话（`Hub` 记着经 `run_turn` 发出的每一句，按轮 id 认，认不出取最早的一句）；
     `run_turn` 回的错误也补成那一轮的开始与结束，**每一轮都结束**；只有权限问句给派工器答，模型的提问照常

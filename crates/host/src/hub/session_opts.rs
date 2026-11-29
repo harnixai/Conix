@@ -47,6 +47,8 @@ pub struct SessionSettings {
     pub network: Option<String>,
     /// `session.token_budget`：会话从创建起能花的 token（不计缓存命中）。
     pub token_budget: Option<u64>,
+    /// `memory.enabled`：召回与轮末的提取一起开关。
+    pub memory: Option<bool>,
 }
 
 impl SessionSettings {
@@ -80,6 +82,9 @@ impl SessionSettings {
         }
         if let Some(b) = self.token_budget {
             put(&["session", "token_budget"], json!(b));
+        }
+        if let Some(on) = self.memory {
+            put(&["memory", "enabled"], json!(on));
         }
         (!root.is_empty()).then_some(Value::Object(root))
     }
@@ -145,6 +150,7 @@ mod tests {
             effort: Some("high".into()),
             network: Some("deny_all".into()),
             token_budget: Some(2_000_000),
+            memory: Some(false),
         };
         assert_eq!(
             s.to_value().unwrap(),
@@ -153,6 +159,7 @@ mod tests {
                 "model": {"effort": "high"},
                 "sandbox": {"network": {"mode": "deny_all"}},
                 "session": {"token_budget": 2_000_000},
+                "memory": {"enabled": false},
             })
         );
     }
