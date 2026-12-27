@@ -213,7 +213,7 @@ pub(crate) async fn wait_checked(rn: &Arc<Runner>, key: &TaskKey, token: &str) -
     loop {
         let Ok(rec) = rn.engine().record(&key.run).await else { return Checked::Gone };
         let Some(t) = rec.stations.get(&key.station).and_then(|s| s.task(&key.task)) else { return Checked::Gone };
-        if !t.lease.as_ref().is_some_and(|l| l.token == token) {
+        if t.lease.as_ref().is_none_or(|l| l.token != token) {
             return Checked::Gone;
         }
         if !t.checking() {

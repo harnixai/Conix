@@ -604,16 +604,12 @@ impl<'a> M<'a> {
             for sid in &ids {
                 match self.status(sid) {
                     // Paused: nothing new is entered (xops-03 §3).
-                    StationStatus::Pending | StationStatus::Stale if self.rec.paused.is_none() => {
-                        if self
-                            .def
-                            .needs_of(sid)
-                            .iter()
-                            .all(|n| self.status(n).is_done())
-                        {
-                            self.enter(sid, None);
-                            moved = true;
-                        }
+                    StationStatus::Pending | StationStatus::Stale
+                        if self.rec.paused.is_none()
+                            && self.def.needs_of(sid).iter().all(|n| self.status(n).is_done()) =>
+                    {
+                        self.enter(sid, None);
+                        moved = true;
                     }
                     StationStatus::Working => {
                         self.dispatch(sid);

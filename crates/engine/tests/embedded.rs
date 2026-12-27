@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 struct Rig {
     hub: Hub,
     engine: engine::Embedded,
-    out: mpsc::UnboundedReceiver<ServerFrame>,
+    out: mpsc::Receiver<ServerFrame>,
     _dirs: (tempfile::TempDir, tempfile::TempDir),
 }
 
@@ -49,7 +49,7 @@ async fn rig() -> Rig {
     )
     .await
     .unwrap();
-    let (tx, out) = mpsc::unbounded_channel();
+    let (tx, out) = host::Sink::channel();
     hub.attach(Some(tx));
     Rig {
         hub,

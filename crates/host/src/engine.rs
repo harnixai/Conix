@@ -18,9 +18,7 @@ pub fn check_engine(ping: &Value) -> Result<(), RpcError> {
     let version = ping["version"].as_str().unwrap_or("?");
     let wrong = |why: String| RpcError::Remote {
         code: -32603,
-        message: format!(
-            "Agix {version}: {why}; Conix needs Agix 0.4 (protocol {PROTOCOL_VERSION})"
-        ),
+        message: format!("Agix {version}: {why}; Conix needs Agix protocol {PROTOCOL_VERSION}"),
         data: json!({"kind": "engine_mismatch"}),
     };
     match ping["protocol_version"].as_u64() {
@@ -40,6 +38,17 @@ pub fn check_engine(ping: &Value) -> Result<(), RpcError> {
         .collect();
     if !missing.is_empty() {
         return Err(wrong(format!("missing {}", missing.join(", "))));
+    }
+    // 0.4 的 modules 不含权限单元。0.5 起显式校验，避免精简构建静默取消权限检查。
+    if !version.starts_with("0.4.") {
+        for unit in ["permissions", "coding-tools", "scripts", "plugin-packages"] {
+            if !ping["modules"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|v| v == unit))
+            {
+                return Err(wrong(format!("missing module {unit}")));
+            }
+        }
     }
     Ok(())
 }
@@ -65,9 +74,26 @@ mod tests {
         let ok = json!({"version": "0.4.0", "protocol_version": 5,
                         "capabilities": ["x", "session_settings", "config_explain"]});
         assert!(check_engine(&ok).is_ok());
+        let mut new = ok.clone();
+        new["version"] = json!("0.5.0-2026120301");
+        new["modules"] = json!(["scripts", "plugin-packages", "coding-tools"]);
+        assert!(
+            check_engine(&new)
+                .unwrap_err()
+                .to_string()
+                .contains("permissions")
+        );
+        new["modules"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("permissions"));
+        assert!(check_engine(&new).is_ok());
         let old = json!({"version": "0.3.20", "protocol_version": 4, "capabilities": []});
         let e = check_engine(&old).unwrap_err().to_string();
-        assert!(e.contains("protocol 4") && e.contains("Agix 0.4"), "{e}");
+        assert!(
+            e.contains("protocol 4") && e.contains("Agix protocol 5"),
+            "{e}"
+        );
         let bare = json!({"version": "0.4.0", "protocol_version": 5, "capabilities": ["session_settings"]});
         let e = check_engine(&bare).unwrap_err().to_string();
         assert!(e.contains("missing config_explain"), "{e}");

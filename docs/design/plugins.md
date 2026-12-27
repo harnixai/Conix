@@ -191,7 +191,7 @@ uses = ["conix"]
 name = "xforge"
 version = "0.1.0"
 api_version = "0.1"
-requires_engine = ">=0.4.0, <0.5"
+requires_engine = ">=0.4.0, <0.6"
 description = "规格驱动的变更：规格增量、台账、门禁，按 quick / solid 流程推进"
 
 [[command]]

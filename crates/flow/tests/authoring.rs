@@ -189,7 +189,7 @@ fn check_layers(p: &dyn Packs) {
 #[test]
 fn mem_packs_take_a_writable_layer_over_what_was_given() {
     check_layers(&MemPacks::new().flow(BUILT).writable());
-    assert!(!MemPacks::new().writable().save_flow("x").is_ok());
+    assert!(MemPacks::new().writable().save_flow("x").is_err());
     assert!(
         MemPacks::new().save_flow(MINE).is_err(),
         "read-only unless made writable"

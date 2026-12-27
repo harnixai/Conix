@@ -6,7 +6,7 @@ Conix（Console + *nix）是 Agent native 的 console shell：跑在终端里的
 
 ```sh
 git clone --recurse-submodules <repo>
-git -C agix checkout main
+cargo build --locked -p conix
 ```
 
 在项目目录里运行 `conix`，就接入这个项目的实例；实例没在跑就先拉起它（`conix host`，常驻后台，
@@ -14,7 +14,7 @@ git -C agix checkout main
 Agix 的配置：`~/.conix/settings.json`，或环境变量 `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` /
 `ANTHROPIC_BASE_URL`。
 
-构建：
+构建需要 Rust 1.89 或更新版本，使用仓库记录的 Agix 子模块提交。
 
 ```sh
 git submodule update --init agix
