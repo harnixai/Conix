@@ -185,6 +185,23 @@ async fn connection(sh: Arc<Shared>, stream: UnixStream, conn: u64) {
     };
     // `list` 探测 socket 时只连不发，走的就是这里。
     let Ok(Ok(Some(line))) = first else { return };
+    if line == port::link::OVERVIEW {
+        let (mut instance, flows, jobs) = sh.svc.hello();
+        instance.holder = sh.holder.locked().as_ref().map(|h| h.info.clone());
+        let _ = write_frame(
+            &mut wr,
+            &reply(
+                0,
+                Ok(Reply::Hello {
+                    instance,
+                    flows,
+                    jobs,
+                }),
+            ),
+        )
+        .await;
+        return;
+    }
     let (id, mut client, force) = match serde_json::from_str::<ClientFrame>(&line) {
         Ok(ClientFrame {
             id,
@@ -209,7 +226,7 @@ async fn connection(sh: Arc<Shared>, stream: UnixStream, conn: u64) {
         }
     };
 
-    let (sink, rx) = mpsc::unbounded_channel();
+    let (sink, rx) = Sink::channel();
     let (close_tx, close_rx) = watch::channel(false);
     let admit = {
         let mut h = sh.holder.locked();
@@ -311,7 +328,13 @@ async fn connection(sh: Arc<Shared>, stream: UnixStream, conn: u64) {
         release(&sh, Some(conn));
         let _ = close_tx.send(true);
     };
-    tokio::join!(reader, writer);
+    tokio::select! {
+        _ = async { tokio::join!(reader, writer); } => {}
+        _ = sink.overloaded() => {
+            tracing::warn!(conn, "outbound queue full, disconnecting slow client for resync");
+            release(&sh, Some(conn));
+        }
+    }
 }
 
 fn hello(sh: &Shared, client: &ClientInfo) -> Reply {
@@ -328,7 +351,7 @@ fn hello(sh: &Shared, client: &ClientInfo) -> Reply {
 /// `Detach` 的回复都是在关之前排进去的，丢了对方就不知道自己为什么断了。
 async fn write_loop(
     mut wr: OwnedWriteHalf,
-    mut rx: mpsc::UnboundedReceiver<ServerFrame>,
+    mut rx: mpsc::Receiver<ServerFrame>,
     mut close: watch::Receiver<bool>,
 ) {
     loop {

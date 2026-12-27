@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Command, Event, PortError, Reply};
 
+/// 握手前的只读概览请求。旧实例拒绝后仍能从发现文件列出实例。
+pub const OVERVIEW: &str = r#"{"id":0,"cmd":"overview"}"#;
+
 /// TUI → 实例。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientFrame {

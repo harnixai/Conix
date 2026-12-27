@@ -68,6 +68,29 @@ impl SocketInstances {
             .then_some(f)
     }
 
+    async fn overview(&self, name: &str) -> Option<InstanceInfo> {
+        use port::link::{LinkReply, ServerFrame};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        tokio::time::timeout(Duration::from_millis(500), async {
+            let mut stream = UnixStream::connect(self.layout.socket(name)).await.ok()?;
+            stream
+                .write_all(format!("{}\n", port::link::OVERVIEW).as_bytes())
+                .await
+                .ok()?;
+            let line = BufReader::new(stream).lines().next_line().await.ok()??;
+            match serde_json::from_str::<ServerFrame>(&line).ok()? {
+                ServerFrame::Reply {
+                    id: 0,
+                    reply: LinkReply::Ok(port::Reply::Hello { instance, .. }),
+                } => Some(instance),
+                _ => None,
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     fn clean_stale(&self, name: &str) {
         let _ = fs::remove_file(self.layout.socket(name));
         let _ = fs::remove_file(self.layout.discovery(name));
@@ -191,15 +214,23 @@ impl Instances for SocketInstances {
                     InstanceState::Stale
                 };
                 // 残留的不论 `all` 都列出来：实例意外退出了，用户该知道（需求 I-08）。
+                let mut info = blank(state);
+                if info.state == InstanceState::Running
+                    && let Some(live) = self.overview(&name).await
+                {
+                    info.sessions = live.sessions;
+                    info.waiting = live.waiting;
+                    info.jobs = live.jobs;
+                }
                 out.push(InstanceInfo {
                     host: f.host,
                     pid: Some(f.pid),
                     project: f.project,
                     started_ms: Some(f.started_ms),
                     version: f.version,
-                    holder: f.holder.filter(|_| state == InstanceState::Running),
+                    holder: f.holder.filter(|_| info.state == InstanceState::Running),
                     restarts: meta.as_ref().map_or(0, |m| m.restarts),
-                    ..blank(state)
+                    ..info
                 });
             } else if all && let Some(m) = meta {
                 out.push(InstanceInfo {

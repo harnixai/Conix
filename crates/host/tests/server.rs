@@ -380,3 +380,60 @@ async fn unknown_command_gets_unsupported() {
         (9, Err(PortError::Unsupported(_)))
     ));
 }
+
+#[tokio::test]
+async fn overview_never_takes_the_attached_slot() {
+    let s = start();
+    let (_holder, result) = Raw::hello(&s.path, 17, false).await;
+    result.unwrap();
+    let mut probe = Raw::connect(&s.path).await;
+    probe
+        .wr
+        .write_all(format!("{}\n", port::link::OVERVIEW).as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(holder_pid(&probe.reply().await.1), 17);
+    assert_eq!(*s.svc.attaches.lock().unwrap(), vec![true]);
+}
+
+#[tokio::test]
+async fn overflow_releases_the_holder_and_allows_a_new_handshake() {
+    let s = start();
+    let (_slow, result) = Raw::hello(&s.path, 19, false).await;
+    result.unwrap();
+    let sink = s.svc.sink.lock().unwrap().clone().unwrap();
+    let mut overflow = false;
+    // 同一运行时线程持续推送，写端还没机会排空。
+    for i in 0..2048 {
+        if sink
+            .send(ServerFrame::Event {
+                event: Event::Notice {
+                    level: NoticeLevel::Info,
+                    text: i.to_string(),
+                },
+            })
+            .is_err()
+        {
+            overflow = true;
+            break;
+        }
+    }
+    assert!(overflow);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while s.svc.sink.lock().unwrap().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let (mut next, result) = Raw::hello(&s.path, 20, false).await;
+    assert_eq!(holder_pid(&result), 20);
+    next.send(
+        2,
+        Command::Heartbeat {
+            last_input_ms: now_ms(),
+        },
+    )
+    .await;
+    assert!(matches!(next.reply().await, (2, Ok(Reply::Ok))));
+}

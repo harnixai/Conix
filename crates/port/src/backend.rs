@@ -45,5 +45,5 @@ pub trait Instances: Send + Sync + 'static {
 pub trait Backend: Send + Sync + 'static {
     async fn call(&self, cmd: Command) -> Result<Reply, PortError>;
     /// 领域事件流。只能取一次：每个 Backend 只有一个订阅者。
-    fn events(&self) -> mpsc::UnboundedReceiver<Event>;
+    fn events(&self) -> mpsc::Receiver<Event>;
 }

@@ -51,7 +51,7 @@ pub struct ScriptedBackend {
     scenario: Scenario,
     used_rules: Mutex<HashSet<usize>>,
     sched: mpsc::UnboundedSender<Sched>,
-    events: Mutex<Option<mpsc::UnboundedReceiver<Event>>>,
+    events: Mutex<Option<mpsc::Receiver<Event>>>,
     calls: CallLog,
     seq: AtomicU64,
     current_message: Mutex<Option<port::MessageId>>,
@@ -64,7 +64,7 @@ impl ScriptedBackend {
     /// 必须在 tokio 运行时里调用：时间线从这一刻开始走。
     pub fn new(state: MockState, scenario: Scenario, opts: MockOptions) -> Arc<Self> {
         let state = Arc::new(Mutex::new(state));
-        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        let (ev_tx, ev_rx) = mpsc::channel(1024);
         let (sched_tx, sched_rx) = mpsc::unbounded_channel();
         tokio::spawn(scheduler(sched_rx, state.clone(), ev_tx));
         let me = Arc::new(ScriptedBackend {
@@ -971,12 +971,12 @@ impl Backend for ScriptedBackend {
         self.react(&cmd)
     }
 
-    fn events(&self) -> mpsc::UnboundedReceiver<Event> {
+    fn events(&self) -> mpsc::Receiver<Event> {
         self.events
             .lock()
             .unwrap()
             .take()
-            .unwrap_or_else(|| mpsc::unbounded_channel().1)
+            .unwrap_or_else(|| mpsc::channel(1).1)
     }
 }
 
@@ -1173,7 +1173,7 @@ pub(crate) fn apply_run_op(view: &mut RunView, op: &RunOp) {
 async fn scheduler(
     mut rx: mpsc::UnboundedReceiver<Sched>,
     state: Arc<Mutex<MockState>>,
-    tx: mpsc::UnboundedSender<Event>,
+    tx: mpsc::Sender<Event>,
 ) {
     let mut heap: BinaryHeap<Reverse<(Instant, u64)>> = BinaryHeap::new();
     let mut pending: BTreeMap<u64, (Option<SessionId>, Event)> = BTreeMap::new();
@@ -1202,13 +1202,13 @@ async fn scheduler(
                     heap.pop();
                     let Some((_, event)) = pending.remove(&id) else { continue };
                     let changed = state.lock().unwrap().apply(&event);
-                    if tx.send(event).is_err() {
+                    if tx.send(event).await.is_err() {
                         return;
                     }
                     if let Some(id) = changed {
                         let summary = state.lock().unwrap().sessions.get(&id).map(|s| s.summary.clone());
                         if let Some(s) = summary {
-                            let _ = tx.send(Event::SessionUpserted(s));
+                            let _ = tx.send(Event::SessionUpserted(s)).await;
                         }
                     }
                 }

@@ -30,7 +30,7 @@ type Reader = Lines<BufReader<OwnedReadHalf>>;
 pub struct SocketBackend {
     inner: Arc<Inner>,
     instance: InstanceInfo,
-    events: Mutex<Option<mpsc::UnboundedReceiver<Event>>>,
+    events: Mutex<Option<mpsc::Receiver<Event>>>,
 }
 
 struct Inner {
@@ -44,14 +44,14 @@ struct Inner {
     link: Mutex<Link>,
     /// 被踢、实例停了，或者是自己要脱离 / 停实例：之后断开不再重连。
     done: AtomicBool,
-    events: mpsc::UnboundedSender<Event>,
+    events: mpsc::Sender<Event>,
 }
 
 /// 写端与在等的回复放在同一把锁下：断开时清空 `pending` 与新的 `call` 登记不会交错，
 /// 否则一个 `call` 可能登记在已经清过的表里，永远等不到回复。
 #[derive(Default)]
 struct Link {
-    tx: Option<mpsc::UnboundedSender<ClientFrame>>,
+    tx: Option<mpsc::Sender<ClientFrame>>,
     pending: HashMap<u64, oneshot::Sender<LinkReply>>,
 }
 
@@ -68,7 +68,7 @@ impl SocketBackend {
         let Reply::Hello { instance, .. } = reply else {
             return Err(PortError::Failed("unexpected handshake reply".into()));
         };
-        let (events, rx) = mpsc::unbounded_channel();
+        let (events, rx) = mpsc::channel(1024);
         let inner = Arc::new(Inner {
             socket,
             discovery,
@@ -96,22 +96,29 @@ impl SocketBackend {
 #[async_trait]
 impl Backend for SocketBackend {
     async fn call(&self, cmd: Command) -> Result<Reply, PortError> {
-        match cmd {
-            Command::Detach | Command::StopInstance => {
-                self.inner.done.store(true, Ordering::SeqCst)
-            }
-            Command::Heartbeat { last_input_ms } => self
-                .inner
+        let ending = matches!(cmd, Command::Detach | Command::StopInstance);
+        if let Command::Heartbeat { last_input_ms } = cmd {
+            self.inner
                 .last_input_ms
-                .store(last_input_ms, Ordering::Relaxed),
-            _ => {}
+                .store(last_input_ms, Ordering::Relaxed);
         }
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let rx = {
             let mut link = self.inner.link.lock().unwrap();
+            link.pending.retain(|_, tx| !tx.is_closed());
             let tx = link.tx.as_ref().ok_or(PortError::Disconnected)?;
-            tx.send(ClientFrame { id, cmd })
-                .map_err(|_| PortError::Disconnected)?;
+            if link.pending.len() >= 256 {
+                return Err(PortError::Failed("too many outstanding requests".into()));
+            }
+            tx.try_send(ClientFrame { id, cmd }).map_err(|e| match e {
+                mpsc::error::TrySendError::Closed(_) => PortError::Disconnected,
+                mpsc::error::TrySendError::Full(_) => {
+                    PortError::Failed("command queue full".into())
+                }
+            })?;
+            if ending {
+                self.inner.done.store(true, Ordering::SeqCst);
+            }
             let (otx, orx) = oneshot::channel();
             link.pending.insert(id, otx);
             orx
@@ -119,22 +126,22 @@ impl Backend for SocketBackend {
         rx.await.map_err(|_| PortError::Disconnected)?.into()
     }
 
-    fn events(&self) -> mpsc::UnboundedReceiver<Event> {
+    fn events(&self) -> mpsc::Receiver<Event> {
         // 第二次取给一条已关闭的空 channel，而不是 panic：调用方读到 None 就知道没有了。
         self.events
             .lock()
             .unwrap()
             .take()
-            .unwrap_or_else(|| mpsc::unbounded_channel().1)
+            .unwrap_or_else(|| mpsc::channel(1).1)
     }
 }
 
 impl Inner {
-    fn emit(&self, e: Event) {
-        let _ = self.events.send(e);
+    async fn emit(&self, e: Event) {
+        let _ = self.events.send(e).await;
     }
 
-    fn dispatch(&self, line: &str) {
+    async fn dispatch(&self, line: &str) -> bool {
         // 认不出的帧（更新的实例多出来的事件）跳过，不断开。
         match serde_json::from_str::<ServerFrame>(line) {
             Ok(ServerFrame::Reply { id, reply }) => {
@@ -145,11 +152,16 @@ impl Inner {
             Ok(ServerFrame::Event { event }) => {
                 if matches!(event, Event::Kicked { .. } | Event::InstanceStopped { .. }) {
                     self.done.store(true, Ordering::SeqCst);
+                    // 先解除等待回复的调用，再等前端腾出位置，终止通知不能因队列满而超时丢失。
+                    self.drop_link();
+                    self.emit(event).await;
+                    return false;
                 }
-                self.emit(event);
+                return timeout(HANDSHAKE_TIMEOUT, self.emit(event)).await.is_ok();
             }
             Err(_) => {}
         }
+        true
     }
 
     fn drop_link(&self) {
@@ -205,16 +217,19 @@ async fn handshake(
 /// 写端装好之后才推 `Resynced`、再起读任务：model 收到 `Resynced` 立刻重新拉列表，那时
 /// 写端必须已经在；读任务后起，服务端的事件就不会抢在 `Resynced` 前面。
 fn install(inner: &Arc<Inner>, lines: Reader, wr: OwnedWriteHalf, resynced: bool) {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(128);
     inner.link.lock().unwrap().tx = Some(tx);
-    if resynced {
-        inner.emit(Event::Connection(ConnState::Resynced));
-    }
     tokio::spawn(write_loop(wr, rx));
-    tokio::spawn(read_loop(Arc::downgrade(inner), lines));
+    let weak = Arc::downgrade(inner);
+    tokio::spawn(async move {
+        if resynced && let Some(inner) = weak.upgrade() {
+            inner.emit(Event::Connection(ConnState::Resynced)).await;
+        }
+        read_loop(weak, lines).await;
+    });
 }
 
-async fn write_loop(mut wr: OwnedWriteHalf, mut rx: mpsc::UnboundedReceiver<ClientFrame>) {
+async fn write_loop(mut wr: OwnedWriteHalf, mut rx: mpsc::Receiver<ClientFrame>) {
     while let Some(f) = rx.recv().await {
         if write_frame(&mut wr, &f).await.is_err() {
             break;
@@ -228,7 +243,9 @@ async fn write_loop(mut wr: OwnedWriteHalf, mut rx: mpsc::UnboundedReceiver<Clie
 async fn read_loop(inner: Weak<Inner>, mut lines: Reader) {
     while let Ok(Some(line)) = lines.next_line().await {
         let Some(inner) = inner.upgrade() else { return };
-        inner.dispatch(&line);
+        if !inner.dispatch(&line).await {
+            break;
+        }
     }
     let Some(strong) = inner.upgrade() else {
         return;
@@ -237,7 +254,7 @@ async fn read_loop(inner: Weak<Inner>, mut lines: Reader) {
     if strong.done.load(Ordering::SeqCst) {
         return;
     }
-    strong.emit(Event::Connection(ConnState::Lost));
+    strong.emit(Event::Connection(ConnState::Lost)).await;
     drop(strong);
     reconnect(inner).await;
 }
@@ -247,7 +264,9 @@ async fn reconnect(weak: Weak<Inner>) {
     let mut delay = FIRST_BACKOFF;
     for attempt in 1.. {
         let Some(inner) = weak.upgrade() else { return };
-        inner.emit(Event::Connection(ConnState::Reconnecting { attempt }));
+        inner
+            .emit(Event::Connection(ConnState::Reconnecting { attempt }))
+            .await;
         let socket = inner.socket.clone();
         let client = ClientInfo {
             last_input_ms: inner.last_input_ms.load(Ordering::Relaxed),
@@ -259,7 +278,7 @@ async fn reconnect(weak: Weak<Inner>) {
 
         let Some(inner) = weak.upgrade() else { return };
         if inner.instance_gone() {
-            return give_up(&inner, "instance exited");
+            return give_up(&inner, "instance exited").await;
         }
         match handshake(&socket, &client, false).await {
             Ok((lines, wr, _)) => return install(&inner, lines, wr, true),
@@ -267,24 +286,28 @@ async fn reconnect(weak: Weak<Inner>) {
             // "实例停了"是错的；对用户来说这就是被别人占了，按被踢处理，同样不再重连。
             Err(PortError::Occupied { holder, .. }) => {
                 inner.done.store(true, Ordering::SeqCst);
-                return inner.emit(Event::Kicked {
-                    by: holder,
-                    at_ms: now_ms(),
-                });
+                return inner
+                    .emit(Event::Kicked {
+                        by: holder,
+                        at_ms: now_ms(),
+                    })
+                    .await;
             }
             Err(_) if started.elapsed() >= GIVE_UP_AFTER => {
-                return give_up(&inner, "reconnect timed out");
+                return give_up(&inner, "reconnect timed out").await;
             }
             Err(_) => {}
         }
     }
 }
 
-fn give_up(inner: &Inner, reason: &str) {
+async fn give_up(inner: &Inner, reason: &str) {
     inner.done.store(true, Ordering::SeqCst);
-    inner.emit(Event::InstanceStopped {
-        reason: reason.into(),
-    });
+    inner
+        .emit(Event::InstanceStopped {
+            reason: reason.into(),
+        })
+        .await;
 }
 
 /// 一帧一行。实例与 TUI 两边共用。

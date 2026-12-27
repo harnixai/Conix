@@ -38,7 +38,7 @@ fn backend(scenario: &str) -> std::sync::Arc<ScriptedBackend> {
     ScriptedBackend::new(MockState::new(instance, seed), sc, MockOptions::default())
 }
 
-async fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<Event>, ms: u64) -> Vec<Event> {
+async fn drain(rx: &mut tokio::sync::mpsc::Receiver<Event>, ms: u64) -> Vec<Event> {
     tokio::time::sleep(Duration::from_millis(ms)).await;
     let mut out = vec![];
     while let Ok(e) = rx.try_recv() {

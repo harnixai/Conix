@@ -98,7 +98,7 @@ fn me(pid: u32) -> ClientInfo {
     }
 }
 
-async fn next(rx: &mut mpsc::UnboundedReceiver<Event>) -> Event {
+async fn next(rx: &mut mpsc::Receiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("no event within 5s")
@@ -294,4 +294,71 @@ async fn list_marks_and_cleans_stale_instances() {
         insts.attach("b", Attach::default()).await,
         Err(PortError::Failed(_))
     ));
+}
+
+#[tokio::test]
+async fn a_full_frontend_queue_does_not_hold_calls_open_on_shutdown() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = serve_at(&sock(&dir));
+    let backend = SocketBackend::connect(sock(&dir), None, me(7), false)
+        .await
+        .unwrap();
+    let mut events = backend.events();
+    for _ in 0..events.max_capacity() {
+        backend.call(Command::ListJobs).await.unwrap();
+    }
+    assert_eq!(events.capacity(), 0);
+    server._shutdown.send(Some("done".into())).unwrap();
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if matches!(
+                backend.call(Command::Heartbeat { last_input_ms: 0 }).await,
+                Err(PortError::Disconnected)
+            ) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    for _ in 0..events.max_capacity() {
+        assert!(matches!(next(&mut events).await, Event::Notice { .. }));
+    }
+    assert!(matches!(
+        next(&mut events).await,
+        Event::InstanceStopped { .. }
+    ));
+}
+
+#[tokio::test]
+async fn overview_falls_back_to_discovery_when_an_older_host_drops_unknown_commands() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let dir = tempfile::tempdir().unwrap();
+    let layout = Layout::new(dir.path());
+    std::fs::create_dir_all(layout.instance("old")).unwrap();
+    let listener = UnixListener::bind(layout.socket("old")).unwrap();
+    let mut file = discovery("old", std::process::id());
+    file.holder = Some(me(99));
+    write_json_atomic(&layout.discovery("old"), &file).unwrap();
+    let host = tokio::spawn(async move {
+        // 第一次只探测存活，第二次读到旧协议不认识的命令即关连接。
+        drop(listener.accept().await.unwrap());
+        let (socket, _) = listener.accept().await.unwrap();
+        let frame = BufReader::new(socket)
+            .lines()
+            .next_line()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame, port::link::OVERVIEW);
+        assert!(serde_json::from_str::<port::link::ClientFrame>(&frame).is_err());
+    });
+    let instances = SocketInstances::new(layout.clone(), "/nonexistent");
+    let list = instances.list(false).await.unwrap();
+    host.await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].state, InstanceState::Running);
+    assert_eq!(list[0].holder, file.holder);
+    assert!(layout.discovery("old").exists());
 }

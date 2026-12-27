@@ -38,7 +38,7 @@ pub struct Core {
     resolver: Resolver,
     instances: Arc<dyn Instances>,
     backend: Option<Arc<dyn Backend>>,
-    events: Option<mpsc::UnboundedReceiver<Event>>,
+    events: Option<mpsc::Receiver<Event>>,
     replies_tx: mpsc::UnboundedSender<ReplyMsg>,
     replies: mpsc::UnboundedReceiver<ReplyMsg>,
     inst_tx: mpsc::UnboundedSender<InstMsg>,
