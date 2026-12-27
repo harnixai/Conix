@@ -26,10 +26,11 @@ fn cli(home: &std::path::Path, lang: &str, args: &[&str]) -> String {
 #[ignore = "live"]
 async fn list_and_stop_work_from_the_command_line() {
     let lv = Live::new();
-    let c = lv.start().await;
+    let mut c = lv.start().await;
     let pid = lv.read("instance.json")["pid"].as_u64().unwrap();
     let home = lv.home.path();
 
+    let _session = c.new_session().await;
     // 接入着：一行里有名字、pid、项目、谁接入的。
     let text = cli(home, "en", &["list"]);
     let row = text
@@ -38,6 +39,10 @@ async fn list_and_stop_work_from_the_command_line() {
         .unwrap_or_else(|| panic!("{text}"));
     assert!(row.contains(&format!("pid {pid}")), "{row}");
     assert!(row.contains(&lv.project_path()), "{row}");
+    assert!(
+        row.contains("sessions 1") && row.contains("jobs 0"),
+        "{row}"
+    );
     assert!(row.contains("attached:"), "{row}");
 
     // 语言：同一行换成中文，词序与措辞来自语言资源。

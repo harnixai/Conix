@@ -1,5 +1,5 @@
 //! LIVE 的快照与续跑（testing.md §8.2）：长的用例在人要动手的地方停掉实例、把整个世界（CONIX_HOME 与项目，连同
-//! worktree）打成一个包；改了流程包或 Conix 以后，从失败前的那一处接着跑，不用每次从头。
+//! worktree）打成一个包；校验前置条件后从失败前的那一处接着跑，不用每次从头。
 //!
 //! - 世界放在固定的短路径 `/tmp/cxw-<用例>/`：worktree、项目登记、运行记录里都是绝对路径，换个地方就断；socket 的路径
 //!   有 104 字节的上限，所以不放 `target/` 下。
@@ -52,22 +52,65 @@ pub fn conix_commit() -> String {
 }
 
 /// 一个目录里每个文件的摘要（相对路径 → sha256），看流程包在快照之后改了哪些。
+fn checksum(file: &Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    std::io::copy(&mut std::fs::File::open(file)?, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn digests(dir: &Path) -> BTreeMap<String, String> {
-    if !dir.is_dir() {
-        return BTreeMap::new();
+    let mut files = BTreeMap::new();
+    if dir.is_dir() {
+        for item in std::fs::read_dir(dir).unwrap() {
+            let entry = item.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                files.extend(
+                    digests(&entry.path())
+                        .into_iter()
+                        .map(|(k, v)| (format!("{name}/{k}"), v)),
+                );
+            } else if entry.path().is_file() {
+                files.insert(name, checksum(&entry.path()).unwrap());
+            }
+        }
     }
-    sh(dir, "find . -type f | LC_ALL=C sort | xargs shasum -a 256")
-        .lines()
-        .filter_map(|l| {
-            let (sum, path) = l.split_once("  ")?;
-            Some((path.trim_start_matches("./").to_string(), sum.to_string()))
-        })
-        .collect()
+    files
+}
+
+fn signature(opts: &Opts) -> String {
+    use sha2::{Digest, Sha256};
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let data = json!([
+        checksum(Path::new(super::conix())).unwrap(),
+        checksum(&std::env::current_exe().unwrap()).unwrap(),
+        digests(&repo.join("examples")),
+        digests(&repo.join("plugins")),
+        opts.settings,
+        opts.conix_yaml,
+        opts.env,
+        super::model(),
+        super::other_model(),
+        super::claude().map(|e| (e.model, e.base_url)),
+        super::deepseek().base_url
+    ]);
+    format!("{:x}", Sha256::digest(data.to_string()))
+}
+
+fn valid(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        && !name.contains("..")
 }
 
 /// 一个用例的快照：拍到哪了、从哪续的。
 pub struct Snaps {
     case: String,
+    signature: String,
+    _lock: std::fs::File,
     /// 流程包的源头（拿来比快照之后改了什么）。
     bundle: PathBuf,
     begun: Instant,
@@ -81,7 +124,18 @@ pub struct Snaps {
 impl Snaps {
     /// `case` 短（进 `/tmp/cxw-<case>`）；`bundle` 是流程包的源头目录。
     pub fn new(case: &str, bundle: &Path) -> Snaps {
+        assert!(valid(case));
+        let root = snaps_root().join(case);
+        std::fs::create_dir_all(&root).unwrap();
+        let lock = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(root.join("case.lock"))
+            .unwrap();
+        lock.try_lock().expect("LIVE case already running");
         Snaps {
+            signature: String::new(),
+            _lock: lock,
             case: case.into(),
             bundle: bundle.into(),
             begun: Instant::now(),
@@ -99,19 +153,47 @@ impl Snaps {
     /// 否则在固定的目录里从头建。
     pub fn live(&mut self, mut opts: Opts, refresh: impl FnOnce(&Live)) -> Live {
         let world = world_of(&self.case);
-        let from = std::env::var("LIVE_FROM").ok().and_then(|f| {
-            let (case, name) = f.split_once('/')?;
-            (case == self.case).then(|| name.to_string())
-        });
-        let Some(name) = from else {
+        self.signature = signature(&opts);
+        let bundle = digests(&self.bundle);
+        let read = |name: &str| -> Option<(String, PathBuf, Value)> {
+            if !valid(name) {
+                return None;
+            }
+            let tar = self.dir().join(format!("{name}.tar"));
+            let meta: Value =
+                serde_json::from_slice(&std::fs::read(tar.with_extension("json")).ok()?).ok()?;
+            if meta["case"] != self.case
+                || meta["signature"] != self.signature
+                || meta["bundle"] != json!(bundle)
+                || meta["archive"] != checksum(&tar).ok()?
+            {
+                return None;
+            }
+            Some((name.to_owned(), tar, meta))
+        };
+        let from = std::env::var("LIVE_FROM").ok();
+        let selected = if let Some(f) = from {
+            let (case, name) = f.split_once('/').expect("LIVE_FROM=case/name");
+            (case == self.case).then(|| read(name).expect("快照不存在、已损坏或前置输入已变化"))
+        } else if std::env::var("LIVE_AUTO_RESUME").as_deref() == Ok("1") {
+            let mut files = std::fs::read_dir(self.dir())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "json"))
+                .collect::<Vec<_>>();
+            files.sort_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+            files
+                .iter()
+                .rev()
+                .find_map(|p| read(p.file_stem()?.to_str()?))
+        } else {
+            None
+        };
+        let Some((name, tar, meta)) = selected else {
             opts.world = Some(world);
             return Live::with(opts);
         };
-        let tar = self.dir().join(format!("{name}.tar"));
-        assert!(tar.is_file(), "没有快照 {}", tar.display());
-        let meta: Value =
-            serde_json::from_str(&std::fs::read_to_string(tar.with_extension("json")).unwrap())
-                .unwrap();
         // 上一回留下的实例（用例中途被打断）先停掉，再换世界。
         let _ = std::process::Command::new(super::conix())
             .args(["stop", "lv"])
@@ -120,7 +202,15 @@ impl Snaps {
             .output();
         let _ = std::fs::remove_dir_all(&world);
         std::fs::create_dir_all(&world).unwrap();
-        sh(&world, &format!("tar -xf {}", tar.display()));
+        assert!(
+            std::process::Command::new("tar")
+                .current_dir(&world)
+                .arg("-xf")
+                .arg(&tar)
+                .status()
+                .unwrap()
+                .success()
+        );
         opts.env.push(("CONIX_DEV_REPIN".into(), "1".into()));
         let lv = Live::over(
             Dir::Fixed(world.join("home")),
@@ -181,14 +271,20 @@ impl Snaps {
             "拍快照的用例要用 Snaps::live 建的 Live"
         );
         // 实例的 socket 与锁不进包：解开后由 `conix start` 重建。
-        sh(
-            &world,
-            &format!(
-                "tar --exclude '*.sock' --exclude '*.lock' -cf {} home project",
-                tar.display()
-            ),
+        assert!(valid(name));
+        assert!(
+            std::process::Command::new("tar")
+                .current_dir(&world)
+                .args(["--exclude", "*.sock", "--exclude", "*.lock", "-cf"])
+                .arg(&tar)
+                .args(["home", "project"])
+                .status()
+                .unwrap()
+                .success()
         );
         let meta = json!({
+            "signature":self.signature,
+            "archive":checksum(&tar).unwrap(),
             "case": self.case,
             "name": name,
             "conix": conix_commit(),

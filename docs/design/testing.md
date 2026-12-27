@@ -215,20 +215,18 @@ mock 那一套不动，真实后端按层另加用例，全部离线、不调模
 后端换上之后先跑这几个。命令行这一层不要实例的（`conix flow doctor` 跑包自己的自检：xforge 缺的治理文件是 warn、坏的原则是 error，
 xreport 没受信、关了命令说清楚开关）在 `crates/conix/tests/cli.rs`，随 `scripts/check.sh` 跑。
 
+**本机验收**　`scripts/live.sh local` 使用隔离的真实实例和嵌入引擎，覆盖接入、实例生命周期、CLI、诊断、插件、作业开关及流程包管理。该组不读 .env，不测试模型推理。
+
 **怎么跑**：`scripts/live.sh`（全部）、`scripts/live.sh live_jobs`（一个文件）、`scripts/live.sh live_jobs
-catch_up`（再按名字过滤）、`scripts/live.sh tty`（只跑真终端那一组 `live_tty*.rs`，后面同样可以跟名字过滤）。凭据取仓库根的 `.env`（worktree 里往上找；`CONIX_LIVE_ENV` 可指定），要有
-`ANTHROPIC_AUTH_TOKEN`（或 `ANTHROPIC_API_KEY`）与 `ANTHROPIC_MODEL`，读不到就失败并说明。凭据只交给
-实例进程的环境（`SocketInstances::with_env`），不进测试进程、不打印。同时起的实例数用 `LIVE_THREADS`
+catch_up`（再按名字过滤）、`scripts/live.sh tty`（只跑真终端那一组 `live_tty*.rs`，后面同样可以跟名字过滤）。默认取 `~/.deepseek`，原始用例允许通过 `CONIX_LIVE_ENV` 指定配置，要有
+`ANTHROPIC_AUTH_TOKEN`（或 `ANTHROPIC_API_KEY`）与 `ANTHROPIC_MODEL`，读不到就失败并说明。测试驱动按白名单传递配置给实例进程，禁止打印凭据。同时起的实例数用 `LIVE_THREADS`
 控制（缺省 4）；跑全部时流程的一致性套件不进并发，最后单独串行跑（它自己就要跑十几轮模型，挤在并发里会撞上单轮
 超时）。用例全标 `#[ignore = "live"]`，`./scripts/check.sh` 只编译不跑。
 
 流程只在项目里：`live_flows.rs` 的 `install` 把流程放进项目的 `.conix/flows/`，用例起实例时信任项目。`port::FlowOrigin`
 只有 `Builtin` / `Project` / `Plugin`；项目里与内置同名的列出来是 `Project`。
 
-**`.env`** 按厂商写：`DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `DEEPSEEK_MODEL`（缺省的模型，`DEEPSEEK_FAST_MODEL` 是"换一个模型"用的）、
-`CLAUDE_API_KEY` / `CLAUDE_BASE_URL` / `CLAUDE_MODEL`（多模型的用例；`CLAUDE_FAST_MODEL` 可选）。引擎自带的 anthropic provider 读
-`ANTHROPIC_*`，harness 由 `LIVE_DEFAULT` 点的那一家补出来：`deepseek`（缺省）或 `claude`，哪家额度多单模型的用例就走哪家；
-多模型的用例按厂商的那组读，不受它影响。老写法（直接写 `ANTHROPIC_*`）照旧认。
+**模型约束**　所有 DeepSeek 模型和快速模型只允许 `deepseek-flash`。原始双服务用例仍接受显式文件中的 `DEEPSEEK_*` 与 `CLAUDE_*`，不能把 Codex 的订阅登录当成第二套 Anthropic API。分级执行见 [LIVE 操作说明](../manual/live.md)。
 
 **harness**（`crates/conix/tests/live/mod.rs`）：
 
@@ -310,11 +308,10 @@ solid、major、chain，`live_tty_xforge.rs` 的三次连改）在**人要动手
   到这一处的用时与统计；再起实例接着跑。每拍一次就重启一次实例，顺带测了"重启后运行接着跑"。`LIVE_SNAPS=0` 不拍。
 - **世界放在固定的路径**：`/tmp/cxw-<用例>/`。worktree、项目登记（`known-projects.json`）、运行记录里写的都是绝对路径，
   解到别处就断；socket 的路径有 104 字节的上限，所以不放 `target/` 下。
-- **续跑**：`scripts/live.sh snaps` 列出有哪些；`LIVE_FROM=<用例>/<快照> scripts/live.sh live_xforge solid` 解开到同一个路径，
-  把项目里的 xforge 换成现在的这份（端口驱动的拷演示项目的，真终端的 `conix flow install --force`）并提交，实例带
-  `CONIX_DEV_REPIN=1` 起来：没结束的运行换钉成包现在的样子（flows.md §7.15），驱动接着走。驱动本来就看运行记录行事，
-  端口驱动的另每 30 秒没动静就照此刻的样子再看一遍（续上时运行正停在等人的地方，不会再有事件来）。续跑时先打一行：
-  拍的时候 Conix 是哪个提交、现在是哪个，流程包改了哪些文件。
+- **续跑**　`scripts/live.sh snaps` 列出已有快照。使用 `LIVE_AUTO_RESUME=1` 自动查找最近兼容的快照，
+  或通过 `LIVE_FROM=<用例>/<快照> scripts/live.sh live_xforge solid` 指定。恢复之前核对实例和驱动二进制、
+  配置、模型、示例、插件、流程包和归档内容。自动模式跳过过期或损坏的快照，显式指定不兼容快照则报错。
+  同一用例只允许一个进程操作工作目录。恢复后按原记录继续驱动。
 - **重启丢掉的**：实例内存里的东西只剩重启之后的（子 Agent 的任务这类）。重启过的用例，运行报告里检视站的子 Agent
   在的照样查模型，没有不算错。
 - **统计**（`live/stats.rs`）：从项目里的运行记录算，每个运行（连同子运行）每一站的模型、轮数、用时、token（输入、输出、
@@ -452,3 +449,8 @@ solid、major、chain，`live_tty_xforge.rs` 的三次连改）在**人要动手
 | `/doctor`：`conix.jobs_network` | `inherit` 时报降级 | host/hub::doctor_reports_the_engines_checks_and_the_instances_own；live_diagnostics::doctor_flags_an_inherited_job_network_and_an_unreadable_config | LIVE |
 | 会话累计用量 | 重启后会话摘要的 usage 来自引擎的 `session.get` 累计 | host/hub::a_watched_sessions_usage_is_what_the_engine_reports；live_sessions::a_sessions_cumulative_usage_survives_a_restart | LIVE |
 | 离开期间摘要 | 脱离期间作业失败等，再接入时推一次 `AwaySummary` | host/hub::what_happened_while_detached_is_shown_on_attach；app/flows_jobs::the_away_summary_lists_what_happened_and_enter_goes_there；live_attach::what_happened_while_detached_is_pushed_once_on_the_next_attach | LIVE |
+
+
+### 使用进程中的模型配置
+
+`CONIX_LIVE_FROM_ENV=1 scripts/live.sh` 显式选择当前进程的 Anthropic 兼容服务，跳过 .env，要求 ANTHROPIC_MODEL 和 ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN。自定义服务须同时提供 ANTHROPIC_BASE_URL。此模式只提供一组模型服务，双服务测试可通过 CONIX_LIVE_ENV 指定配置文件。普通 scripts/check.sh 测试隔离模型凭据。

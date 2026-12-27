@@ -1,0 +1,40 @@
+name: Conix checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * 1'
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        rust: ['1.89.0', stable]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.rust }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+      - run: cargo check --workspace --locked
+      - if: matrix.rust == 'stable'
+        run: |
+          python3 -B -m unittest discover -s scripts/live
+          scripts/check.sh
+          scripts/live.sh l0
+  upstream:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare Agix revisions
+        run: |
+          pinned=$(git rev-parse HEAD:agix)
+          latest=$(git ls-remote --exit-code https://github.com/harnixai/Agix.git refs/heads/main | cut -f1)
+          echo "[Agix $pinned ... $latest](https://github.com/harnixai/Agix/compare/$pinned...$latest)" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$latest" != "$pinned" ]; then echo "::notice::Agix has changed"; fi

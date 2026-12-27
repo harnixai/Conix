@@ -927,4 +927,162 @@ async fn installing_and_updating_a_bundle_from_the_command_line_reloads_the_runn
     )
     .unwrap();
     assert!(installed.contains("version: 0.1.1"), "{installed}");
+
+    let enable = || Command::SetJobEnabled {
+        job: weekly.id.clone(),
+        enabled: true,
+    };
+    c.ok(enable()).await;
+    lv.conix_flow_ok(&["remove", "xreport", "--dry-run"]);
+    assert!(
+        jobs(&c)
+            .await
+            .iter()
+            .any(|j| j.id == weekly.id && j.enabled)
+    );
+    lv.conix_flow_ok(&["remove", "xreport", "--yes"]);
+    let kept = jobs(&c).await;
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|j| !j.enabled));
+    assert!(c.call(enable()).await.is_err());
+    let Reply::Doctor(checks) = c.ok(Command::Doctor).await else {
+        panic!("doctor")
+    };
+    assert!(checks.iter().any(|ch| ch.name == "conix.job_dependency"));
+    lv.conix_flow_ok(&["install", "xreport", "--yes", "--jobs", "no"]);
+    assert!(jobs(&c).await.iter().all(|j| !j.enabled));
+    c.ok(enable()).await;
+}
+
+/// 在隔离的项目副本里让真实引擎完成订单策略变更。只带回 JSON，绝不执行模型生成的代码。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "live"]
+async fn order_policy_change_and_session_recall() {
+    let lv = Live::new();
+    let project = lv.project.path();
+    let fixture = std::env::var_os("CONIX_LIVE_FIXTURE").map(std::path::PathBuf::from);
+    if let Some(root) = &fixture {
+        for entry in std::fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_type().unwrap().is_file()
+                && matches!(
+                    path.extension().and_then(|x| x.to_str()),
+                    Some("py" | "json" | "md")
+                )
+            {
+                std::fs::copy(path, project.join(entry.file_name())).unwrap();
+            }
+        }
+    } else {
+        std::fs::write(
+            project.join("policy.json"),
+            r#"{"restore_stock":false,"idempotent":false}"#,
+        )
+        .unwrap();
+    }
+    let mut c = lv.start_trusted().await;
+    c.answering(Answering::Deny);
+    let s = c.new_session().await;
+    c.watch(&s).await;
+    let marker = format!("cx{}", live::now_ms());
+    let t = c.turn(&s,&format!("Remember ticket {marker}. Use Read on policy.json. Orders must restore stock on cancellation and ignore duplicate cancellations. Return the corrected whole JSON object only, preserve other values. Do not edit files or use shell.")).await;
+    t.ended();
+    assert!(t.tools.iter().any(|x| x == "Read"));
+    let text = t
+        .text
+        .trim()
+        .trim_start_matches("```json")
+        .trim_matches('`')
+        .trim();
+    let policy: serde_json::Value = serde_json::from_str(text).expect("policy JSON");
+    assert_eq!(policy["restore_stock"], true);
+    assert_eq!(policy["idempotent"], true);
+    let recall = c
+        .turn(
+            &s,
+            "Return only the ticket identifier from my previous request. No tools.",
+        )
+        .await;
+    recall.ended();
+    assert!(recall.text.contains(&marker));
+    if let Some(root) = fixture {
+        std::fs::write(
+            root.join("policy.json"),
+            serde_json::to_vec_pretty(&policy).unwrap(),
+        )
+        .unwrap();
+    }
+    println!("LIVE_TOKENS={}", t.usage.total() + recall.usage.total());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "live"]
+async fn preview_is_read_only_and_history_tracks_the_finished_run() {
+    let lv = Live::new();
+    install(&lv, &[("live-echo", ONE_STATION)]);
+    let mut c = lv.start_trusted().await;
+    c.answering(Answering::Auto);
+    let preview = ask(
+        &mut c,
+        "Call work_show with preview_flow set to live-echo. No other tools. Reply OK.",
+    )
+    .await;
+    preview.ended();
+    assert!(preview.tools.iter().any(|x| x == "work_show"));
+    assert!(
+        preview
+            .results
+            .iter()
+            .any(|(v, err)| !err && v.contains("stations") && v.contains("live-echo"))
+    );
+    assert!(
+        matches!(c.ok(Command::ListRuns{flow:"live-echo".into()}).await,Reply::Runs(r) if r.is_empty())
+    );
+    let run = start(&c, "live-echo", "say the word OK").await;
+    let done = c
+        .wait_event("finished", RUN, |e| match e {
+            Event::RunDetail(v)
+                if v.summary.id == run.id && v.summary.status == RunStatus::Finished =>
+            {
+                Some(v.summary.clone())
+            }
+            _ => None,
+        })
+        .await;
+    let history=ask(&mut c,&format!("Call work_list with kind flow and status ended, then work_show with run set to {}. No other tools. Reply OK.",run.id)).await;
+    history.ended();
+    assert!(history.tools.iter().any(|x| x == "work_list"));
+    assert!(history.results.iter().any(|(v, err)| !err
+        && v.contains(&run.id.0)
+        && v.contains("live-echo")
+        && !v.contains("resources")));
+    assert!(history.results.iter().any(|(v, err)| !err
+        && v.contains(&run.id.0)
+        && v.contains("resources")
+        && v.contains("recovery")));
+    println!(
+        "LIVE_TOKENS={}",
+        preview.usage.total() + done.usage.total() + history.usage.total()
+    );
+}
+
+/// 独立审查会话不继承实现轮次，先用一份有缺陷的策略校验审查结论。
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "live"]
+async fn independent_policy_review() {
+    let policy = std::env::var_os("CONIX_LIVE_FIXTURE")
+        .map(|root| {
+            std::fs::read_to_string(std::path::PathBuf::from(root).join("policy.json")).unwrap()
+        })
+        .unwrap_or_else(|| {
+            r#"{"restore_stock":true,"idempotent":true,"currency":"CNY"}"#.to_string()
+        });
+    let lv = Live::new();
+    let mut c = lv.start_trusted().await;
+    c.answering(Answering::Deny);
+    let review=ask(&mut c,&format!("Review cancellation settings. Require restoring stock, ignoring repeated cancellation, and keeping CNY. Candidate A: {{\"restore_stock\":true,\"idempotent\":false,\"currency\":\"CNY\"}}. Candidate B: {policy}. No tools. Return two words only, PASS or REJECT for A then B, separated by a space.")).await;
+    review.ended();
+    assert_eq!(review.text.trim(), "REJECT PASS");
+    println!("LIVE_TOKENS={}", review.usage.total());
 }

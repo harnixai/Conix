@@ -3,7 +3,7 @@
 //! 事件。只测 Conix 自己做的事（实例、接入、会话代理、作业……），Agix 的特性它自己测。
 //!
 //! 每个用例一个 [`Live`]：独立的 `CONIX_HOME`（放在 /tmp 下的短路径，socket 路径有 104 字节的
-//! 上限）、一个 git 示例项目、写好提问超时的 Agix `settings.json`。凭据从仓库根的 `.env` 读，只交给
+//! 上限）、一个 git 示例项目、写好提问超时的 Agix `settings.json`。默认从 ~/.deepseek 读取 Flash 配置，只交给
 //! 实例进程的环境，不进测试进程、不打印。用例结束不论成败都停掉它起的实例。
 
 #![allow(dead_code)]
@@ -31,22 +31,76 @@ pub const TURN: Duration = Duration::from_secs(180);
 /// 等不靠模型的事件（列表变化、连接事件）的上限。
 pub const QUICK: Duration = Duration::from_secs(30);
 
-/// 仓库根 `.env` 里的变量（`CONIX_LIVE_ENV` 可指定别的文件）。worktree 里没有 `.env` 时往上找，
-/// 所以 `.claude/worktrees/*` 里也能跑。
+/// 所有原生 LIVE 用例都经过同一模型检查，包括直接调用 cargo test。
+fn checked(mut vars: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    vars.retain(|k, _| {
+        matches!(
+            k.as_str(),
+            "ANTHROPIC_AUTH_TOKEN"
+                | "ANTHROPIC_API_KEY"
+                | "ANTHROPIC_BASE_URL"
+                | "ANTHROPIC_MODEL"
+                | "ANTHROPIC_SMALL_FAST_MODEL"
+                | "ANTHROPIC_DEFAULT_HAIKU_MODEL"
+                | "ANTHROPIC_DEFAULT_SONNET_MODEL"
+                | "ANTHROPIC_DEFAULT_OPUS_MODEL"
+                | "DEEPSEEK_API_KEY"
+                | "DEEPSEEK_BASE_URL"
+                | "DEEPSEEK_MODEL"
+                | "DEEPSEEK_FAST_MODEL"
+                | "CLAUDE_API_KEY"
+                | "CLAUDE_BASE_URL"
+                | "CLAUDE_MODEL"
+                | "CLAUDE_FAST_MODEL"
+        )
+    });
+    for (key, value) in &vars {
+        if !key.ends_with("_MODEL") {
+            continue;
+        }
+        let is_ds = key.starts_with("DEEPSEEK_")
+            || value.to_ascii_lowercase().contains("deepseek")
+            || vars
+                .get(if key.starts_with("CLAUDE_") {
+                    "CLAUDE_BASE_URL"
+                } else {
+                    "ANTHROPIC_BASE_URL"
+                })
+                .is_some_and(|url| url.to_ascii_lowercase().contains("deepseek"));
+        assert!(
+            !is_ds || value == "deepseek-flash",
+            "LIVE only permits deepseek-flash ({key})"
+        );
+    }
+    vars
+}
+
 pub fn credentials() -> &'static BTreeMap<String, String> {
     static ENV: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     ENV.get_or_init(|| {
+        // 显式选择进程中的模型配置时，只转交白名单内的变量，不读取或复制其他凭据。
+        if std::env::var("CONIX_LIVE_FROM_ENV").as_deref() == Ok("1") {
+            let vars: BTreeMap<_, _> = [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_BASE_URL",
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            ]
+            .into_iter()
+            .filter_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()).map(|v| (k.to_owned(), v)))
+            .collect();
+            assert!(
+                vars.contains_key("ANTHROPIC_MODEL")
+                    && (vars.contains_key("ANTHROPIC_API_KEY") || vars.contains_key("ANTHROPIC_AUTH_TOKEN")),
+                "CONIX_LIVE_FROM_ENV requires ANTHROPIC_MODEL and ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN"
+            );
+            return checked(vars);
+        }
         let path = std::env::var_os("CONIX_LIVE_ENV")
             .map(PathBuf::from)
-            .or_else(|| {
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .ancestors()
-                    .map(|d| d.join(".env"))
-                    .find(|p| p.is_file())
-            })
-            .unwrap_or_else(|| {
-                panic!("LIVE 测试要凭据：仓库根放一个 .env（或用 CONIX_LIVE_ENV 指定文件）")
-            });
+            .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(".deepseek"));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("读不了 {}：{e}", path.display()));
         let mut vars: BTreeMap<String, String> = text
@@ -96,7 +150,7 @@ pub fn credentials() -> &'static BTreeMap<String, String> {
             "{} 里要有 ANTHROPIC_AUTH_TOKEN（或 ANTHROPIC_API_KEY）与 ANTHROPIC_MODEL",
             path.display()
         );
-        vars
+        checked(vars)
     })
 }
 
@@ -266,11 +320,18 @@ impl Live {
 
     /// 已有的两个目录（解开的快照）上的 `Live`：不改里面的东西。
     pub fn over(home: Dir, project: Dir, opts: &Opts) -> Live {
-        let mut env: Vec<(String, String)> = credentials()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        env.push(("CONIX_MODEL".to_string(), model()));
+        let mut env: Vec<(String, String)> = if std::env::var_os("CONIX_LIVE_LOCAL_ONLY").is_some()
+        {
+            // 模型选择器也只能查询本地，意外发起的模型请求会失败。
+            vec![("ANTHROPIC_BASE_URL".into(), "http://127.0.0.1:1".into())]
+        } else {
+            let mut env: Vec<_> = credentials()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            env.push(("CONIX_MODEL".to_string(), model()));
+            env
+        };
         env.extend(opts.env.iter().cloned());
         let instances =
             Arc::new(SocketInstances::new(Layout::new(home.path()), conix()).with_env(env.clone()));

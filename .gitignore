@@ -33,3 +33,6 @@
 *.pdb
 **/mutants.out*/
 rustc-ice-*.txt
+
+# LIVE Python runner
+/scripts/live/**/__pycache__/

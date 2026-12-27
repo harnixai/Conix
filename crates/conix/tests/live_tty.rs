@@ -32,7 +32,8 @@ macro_rules! claude_or_skip {
 #[test]
 #[ignore = "live"]
 fn the_terminal_starts_an_instance_detaches_from_it_and_stops_it_on_quit() {
-    let lv = claude_or_skip!();
+    // 只接入、切标签、脱离与停止，不发送模型请求。
+    let lv = live::Live::new();
     let mut t = Tty::new(&lv);
     let s = t.screen();
     assert!(s.contains("[CONIX] lv@"), "顶栏是这个实例");

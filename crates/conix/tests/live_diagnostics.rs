@@ -33,6 +33,7 @@ async fn doctor_reports_the_engines_checks_and_the_instances_own() {
         "没有引擎的检查：{names:?}"
     );
     for own in [
+        "conix.engine",
         "conix.project_state",
         "conix.gitignore",
         "conix.config",
@@ -45,6 +46,7 @@ async fn doctor_reports_the_engines_checks_and_the_instances_own() {
     }
     assert_eq!(status(&v, "conix.flows"), HealthStatus::Ok, "流程在跑");
     assert_eq!(status(&v, "conix.config"), HealthStatus::Ok);
+    assert_eq!(status(&v, "conix.engine"), HealthStatus::Ok);
     // Conix 自己在 cli 层开了放宽，没有 managed 层压它；作业缺省 deny_all。
     assert_eq!(
         status(&v, "conix.session_loosen"),
