@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["agix", "archive"]
 
 [workspace.package]
-version = "0.1.12-2026112901"
+version = "0.1.13-2026122701"
 edition = "2024"
 rust-version = "1.89"
 license = "Apache-2.0"
