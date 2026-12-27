@@ -349,6 +349,9 @@ async fn a_flow_jobs_flow_is_resolved_and_its_inputs_checked() {
     let all = flows.summaries().await;
     let first = port::order::flows(&all)[0].name.clone();
     use crate::hub::FlowPort;
+    let preview = flows.preview(&first).unwrap();
+    assert!(!preview["stations"].as_array().unwrap().is_empty());
+    assert!(flows.project_runs(10).await.unwrap().is_empty());
     assert_eq!(
         flows.check_job_flow("#1", &Value::Null).await.unwrap(),
         first
@@ -423,6 +426,30 @@ async fn project_runs_span_flows_and_an_ended_run_is_run_again() {
     let rep: Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
     assert_eq!(rep["run"]["status"], "cancelled", "{rep}");
     assert!(rep["main_session"]["id"].is_string());
+    // 最后一条状态通知丢失，留在队列里的只有非实质变更。
+    std::fs::remove_file(&report).unwrap();
+    *flows.ended.lock().await = Some(vec![]);
+    let (tx, rx) = tokio::sync::broadcast::channel(1);
+    for substantive in [true, false] {
+        tx.send(harnix_flow::runner::Changed {
+            runs: [a.id.0.clone()].into(),
+            substantive,
+        })
+        .unwrap();
+    }
+    drop(tx);
+    super::follow(flows.clone(), rx).await;
+    assert!(report.exists());
+    assert_eq!(
+        flows
+            .ended_runs(10, None)
+            .await
+            .unwrap()
+            .iter()
+            .filter(|r| r.id == a.id)
+            .count(),
+        1
+    );
     let again = flows.rerun(&a.id.0).await.unwrap();
     assert_ne!(again.id, a.id);
     assert_eq!(

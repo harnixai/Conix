@@ -139,16 +139,27 @@ pub fn add(project: &Path, jobs: &[Job], now_ms: u64) -> Result<Vec<JobId>, Stri
     Ok(added)
 }
 
-/// 项目里起这个包的流程的作业（`<包>` 或 `<包>/…`）：删包不删它们，只提醒。
+/// 从本机停用确认卸载的包的作业。定义与历史保留，重装也不会自动启用。
+pub fn disable_referencing(project: &Path, bundle: &str, now: u64) -> Result<bool, String> {
+    let mut store = open(project);
+    let mut changed = false;
+    for job in store.list(now) {
+        if job.enabled && references(&job, bundle) {
+            changed |= store.set_enabled(&job.id.0, false, now)?;
+        }
+    }
+    Ok(changed)
+}
+
+fn references(job: &Job, bundle: &str) -> bool {
+    matches!(&job.kind,JobKind::Flow{flow,..} if flow.split('/').next()==Some(bundle))
+}
+
+/// 项目里起这个包的流程的作业。
 pub fn referencing(project: &Path, bundle_name: &str) -> Vec<Job> {
     project_jobs(project)
         .into_iter()
-        .filter(|j| match &j.kind {
-            JobKind::Flow { flow, .. } => {
-                flow == bundle_name || flow.starts_with(&format!("{bundle_name}/"))
-            }
-            JobKind::Simple { .. } => false,
-        })
+        .filter(|j| references(j, bundle_name))
         .collect()
 }
 
@@ -205,6 +216,13 @@ mod tests {
         assert!(offer(p, jobs, &skip).new.is_empty());
         assert_eq!(referencing(p, "dev").len(), 1);
         assert!(referencing(p, "de").is_empty());
+        let mut store = open(p);
+        store.set_enabled("weekly", true, 3).unwrap();
+        store.set_enabled("daily", true, 3).unwrap();
+        assert!(disable_referencing(p, "dev", 4).unwrap());
+        assert!(!disable_referencing(p, "dev", 5).unwrap());
+        assert!(!open(p).get("weekly", 6).unwrap().enabled);
+        assert!(open(p).get("daily", 6).unwrap().enabled);
     }
 
     #[test]

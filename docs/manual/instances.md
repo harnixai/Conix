@@ -49,3 +49,9 @@ conix list [--all]          # 列出（--all 连停着的）
 - 日志：`~/.conix/instances/<名字>/host.log`，超过 10 MB 轮转，留 3 份旧的。
 - 自检：在 TUI 里输入 `/doctor`，列出引擎的检查（设置、provider、hooks、沙箱……）与 Conix 自己的
   （项目状态、`.gitignore`、配置里读不懂的项、通知出口、流程有没有起来、键位覆盖里没生效的）。
+
+### 查询多个项目
+
+`conix list` 通过本机 socket 读取运行实例的会话数、待处理数和作业数，不占用接入名额。待处理数包括待回答的提问、等待或暂停的运行，以及上次失败或自动停用的作业。旧实例不认识概览请求或响应超时时，仍显示发现文件信息，计数沿用零值。`--all` 还列出已停止的实例。
+
+`/doctor` 的 `conix.engine` 显示 Agix 版本与协议检查结果。`conix.job_dependency` 列出缺失的流程或失效的作业输入，`conix.run_attention` 列出需要检查的暂停或等待运行。

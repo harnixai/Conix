@@ -53,7 +53,7 @@ impl Hub {
         for e in events {
             if let Event::RunUpserted(r) = e {
                 let mut a = self.0.alerts.locked();
-                if matches!(r.status, RunStatus::Waiting { .. }) {
+                if matches!(r.status, RunStatus::Waiting { .. } | RunStatus::Paused) {
                     a.waiting_runs.insert(r.id.0.clone());
                 } else {
                     a.waiting_runs.remove(&r.id.0);
@@ -330,6 +330,47 @@ impl Hub {
                     .unwrap_or_default(),
             ),
             Err(e) => out.push(check("agix", H::Failing, e.to_string())),
+        }
+        let ping = self.call("daemon.ping", json!({})).await;
+        out.push(
+            match ping.and_then(|v| crate::engine::check_engine(&v).map(|_| v)) {
+                Ok(v) => check(
+                    "conix.engine",
+                    H::Ok,
+                    format!("Agix {} / RPC {}", v["version"], v["protocol_version"]),
+                ),
+                Err(e) => check("conix.engine", H::Failing, e.to_string()),
+            },
+        );
+        if let Ok(sched) = self.scheduler() {
+            for job in sched.list() {
+                if let Err(e) = self.check_dependency(&job).await {
+                    out.push(check(
+                        "conix.job_dependency",
+                        H::Degraded,
+                        format!("{}: {e}", job.id),
+                    ));
+                }
+            }
+        }
+        if let Some(f) = self.flows() {
+            match f.project_runs(0).await {
+                Ok(runs) => {
+                    for r in runs {
+                        if matches!(
+                            r.status,
+                            port::RunStatus::Waiting { .. } | port::RunStatus::Paused
+                        ) {
+                            out.push(check(
+                                "conix.run_attention",
+                                H::Degraded,
+                                format!("{}: {:?}", r.id, r.status),
+                            ));
+                        }
+                    }
+                }
+                Err(e) => out.push(check("conix.runs", H::Degraded, e)),
+            }
         }
         let data = std::path::Path::new(&self.0.project).join(".conix");
         let ignored = std::fs::read_to_string(data.join(".gitignore"))

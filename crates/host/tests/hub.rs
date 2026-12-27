@@ -62,7 +62,7 @@ struct Rig {
     hub: Hub,
     fake: Arc<Fake>,
     notes: mpsc::UnboundedSender<Notification>,
-    out: mpsc::UnboundedReceiver<ServerFrame>,
+    out: mpsc::Receiver<ServerFrame>,
     _dir: tempfile::TempDir,
 }
 
@@ -115,7 +115,7 @@ async fn rig_at(handler: Handler, clock: host::hub::Clock, project: &str) -> Rig
     )
     .await
     .unwrap();
-    let (tx, out) = mpsc::unbounded_channel();
+    let (tx, out) = host::Sink::channel();
     hub.attach(Some(tx));
     Rig {
         hub,
@@ -806,6 +806,10 @@ async fn a_firing_keeps_a_report_that_work_tools_show_list_and_clean_up() {
         shown.contains("巡检完了") && shown.contains("job-runs"),
         "{shown}"
     );
+    let detail: Value = serde_json::from_str(&shown).unwrap();
+    assert!(detail["resources"]["cost"].is_null());
+    assert!(detail["resources"]["tokens"].is_u64());
+    assert!(detail["budget"]["job_today_tokens"].is_u64());
     let list = r
         .hub
         .run_tool("s1", "work_list", &json!({"kind": "job"}))
@@ -813,6 +817,18 @@ async fn a_firing_keeps_a_report_that_work_tools_show_list_and_clean_up() {
         .unwrap();
     assert!(list.contains("nightly") && list.contains("done"), "{list}");
 
+    let page = r
+        .hub
+        .run_tool("s1", "work_list", &json!({"kind":"job","offset":1}))
+        .await
+        .unwrap();
+    assert_eq!(page, "nothing matches");
+    let sessions = r
+        .hub
+        .run_tool("s1", "work_list", &json!({"kind":"session"}))
+        .await
+        .unwrap();
+    assert!(sessions.contains("session s1"), "{sessions}");
     // 31 天之后：先列出来，不删；dry_run false 才删，目录跟着没了。
     now.fetch_add(31 * 24 * 3600 * 1000, std::sync::atomic::Ordering::SeqCst);
     let dry = r
@@ -1564,7 +1580,7 @@ async fn what_happened_while_detached_is_shown_on_attach() {
     let job = save_job(&r, simple_job("nightly", "跑测试")).await;
     r.hub.attach(None);
     run_now(&r, &job.id).await;
-    let (tx, mut out) = mpsc::unbounded_channel();
+    let (tx, mut out) = host::Sink::channel();
     r.hub.attach(Some(tx));
     let mut away = None;
     while let Ok(f) = out.try_recv() {
@@ -1581,7 +1597,7 @@ async fn what_happened_while_detached_is_shown_on_attach() {
             && a.target == Some(port::AlertTarget::Job(job.id.clone()))),
         "{alerts:?}"
     );
-    let (tx, mut out) = mpsc::unbounded_channel();
+    let (tx, mut out) = host::Sink::channel();
     r.hub.attach(Some(tx));
     while let Ok(f) = out.try_recv() {
         assert!(

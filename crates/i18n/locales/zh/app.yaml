@@ -7,7 +7,7 @@ app:
     bad_file: "{path} 有误，已用缺省值：{error}"
     joiner: "；"
   no_scenario: "没有场景或种子 {name}"
-  list_row: "{name} {state} {project} pid {pid} 已运行 {up} 会话 {sessions} 等你 {waiting} {restarts}{holder}"
+  list_row: "{name} {state} {project} pid {pid} 已运行 {up} 会话 {sessions} 等你 {waiting} 作业 {jobs} {restarts}{holder}"
   restarts: "重启过 {n} 次  "
   held_by_idle: "接入：{holder}（空闲 {idle}）"
   held_by: "已被 {holder} 接入"

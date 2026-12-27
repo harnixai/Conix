@@ -68,7 +68,7 @@ flowlib:
   done_backup: "The old one is in: {dir}"
   notified: "Told instance {name} to re-read its flows"
   notified_jobs: "Told instance {name} to re-read its jobs"
-  note_remove_jobs: "These jobs start its flows and are not removed with it (they will fail without the flow): {jobs}"
+  note_remove_jobs: "Removal first disables these jobs locally. Definitions and history are kept. Re-enable manually after reinstalling: {jobs}"
   plan_jobs: "Jobs the bundle suggests ({n} to add, added disabled):"
   plan_job_exists: "{id}  {name}: the project already has this id; not added, not changed"
   job_simple: "says: {prompt}"

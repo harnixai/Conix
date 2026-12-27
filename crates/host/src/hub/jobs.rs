@@ -3,8 +3,40 @@
 use super::*;
 
 impl Hub {
+    pub(super) async fn check_dependency(&self, job: &Job) -> Result<(), String> {
+        if let JobKind::Flow { flow, inputs, .. } = &job.kind {
+            self.flows()
+                .ok_or("flows unavailable")?
+                .check_job_flow(flow, inputs)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// 一次触发：到点的先过护栏（`guard.rs`），人"立即运行"的直接跑。
     pub(super) async fn fire_job(&self, job: Job, fired_ms: u64, scheduled: bool) {
+        // 整个运行时未能启动时保留作业状态，沿用原来的失败记录；只有可核实的缺失引用才停用。
+        if scheduled
+            && self.flows().is_some()
+            && let Err(reason) = self.check_dependency(&job).await
+        {
+            if let Ok(sched) = self.scheduler() {
+                let result = match sched.set_enabled(&job.id.0, false) {
+                    Ok(true) => "disabled locally".to_string(),
+                    Ok(false) => "job removed".into(),
+                    Err(e) => format!("could not disable job: {e}"),
+                };
+                let mut events = vec![Event::Notice {
+                    level: port::NoticeLevel::Warn,
+                    text: format!("job {} blocked: {reason}. {result}", job.id),
+                }];
+                if let Some(j) = sched.get(&job.id.0) {
+                    events.push(Event::JobUpserted(j));
+                }
+                self.emit_events(events);
+            }
+            return;
+        }
         if scheduled && !self.admit(&job, fired_ms).await {
             return;
         }

@@ -185,6 +185,7 @@ async fn main() -> Result<()> {
                     pid = format!("{:<7}", i.pid.map(|p| p.to_string()).unwrap_or_default()),
                     up = format!("{:<8}", i.started_ms.map(since).unwrap_or_default()),
                     sessions = format!("{:<4}", i.sessions),
+                    jobs = i.jobs,
                     waiting = format!("{:<3}", i.waiting),
                     restarts = if i.restarts > 0 {
                         i18n::t!("app.restarts", n = i.restarts)

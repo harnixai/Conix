@@ -80,6 +80,8 @@ pub(crate) trait FlowPort: Send + Sync {
     fn plugin_conflicts(&self) -> std::collections::BTreeMap<String, Vec<String>>;
     /// 本项目的运行，不分流程（`work_list`）：没结束的全列，已结束的取最近 `ended` 个。
     async fn project_runs(&self, ended: u32) -> Result<Vec<port::RunSummary>, String>;
+    /// 读取已解析的流程定义，不启动运行，也不执行动态脚本。
+    fn preview(&self, flow: &str) -> Result<Value, String>;
     /// 一次运行此刻的样子（`work_show`）。
     async fn run_view(&self, run: &str) -> Result<port::RunView, String>;
     /// 已结束的运行照原样再跑一次：同流程、同主题、同输入（`flow_rerun`）。
@@ -259,9 +261,20 @@ impl Hub {
     /// 连上引擎后的第一件事：订阅实例级通知、读出这个项目的会话、订阅其中在内存里的，再起作业调度。
     pub async fn start(
         engine: Arc<dyn Engine>,
-        mut notes: mpsc::UnboundedReceiver<Notification>,
+        notes: mpsc::UnboundedReceiver<Notification>,
         cfg: HubConfig,
     ) -> Result<Hub, RpcError> {
+        let (hub, start_jobs) = Self::prepare(engine, notes, cfg).await?;
+        start_jobs();
+        Ok(hub)
+    }
+
+    /// 实例先装配护栏与流程，再启动调度。否则补跑可能把还没装载的流程当成已卸载。
+    pub async fn prepare(
+        engine: Arc<dyn Engine>,
+        mut notes: mpsc::UnboundedReceiver<Notification>,
+        cfg: HubConfig,
+    ) -> Result<(Hub, impl FnOnce()), RpcError> {
         let project = cfg.project.to_string_lossy().into_owned();
         let st = St {
             ident: state::Ident {
@@ -340,7 +353,7 @@ impl Hub {
                 Err(e) => tracing::warn!("project.status: {e}"),
             }
             let fire = Arc::new(Firer(Arc::downgrade(&hub.0)));
-            let sched = Scheduler::start(Arc::new(Mutex::new(store)), hub.0.clock.clone(), fire);
+            let sched = Scheduler::prepare(Arc::new(Mutex::new(store)), hub.0.clock.clone(), fire);
             // 上一次实例退出时还没跑完的触发：那一轮已经不会有结局了。按触发记录找，定义读不到的也收拾。
             {
                 let store = sched.store();
@@ -363,8 +376,15 @@ impl Hub {
                 }
             }
             *hub.0.jobs.locked() = Some(sched);
+        }
+        let weak = Arc::downgrade(&hub.0);
+        Ok((hub, move || {
+            let Some(inner) = weak.upgrade() else { return };
+            let Some(sched) = inner.jobs.locked().clone() else {
+                return;
+            };
+            tokio::spawn(sched.run());
             // 护栏的定时检查：超时、作业起的运行的用量、排着的触发。
-            let weak = Arc::downgrade(&hub.0);
             tokio::spawn(async move {
                 let mut tick =
                     tokio::time::interval(std::time::Duration::from_millis(guard::TICK_MS));
@@ -375,8 +395,7 @@ impl Hub {
                     Hub(inner).guard_tick().await;
                 }
             });
-        }
-        Ok(hub)
+        }))
     }
 
     /// 工具挂在连接上：每个会话都有，此后建起来（新建、恢复、重建）的引擎都带上。流程接上后

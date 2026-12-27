@@ -35,15 +35,23 @@ pub struct Scheduler {
 impl Scheduler {
     /// 启动后台任务（需在 tokio 运行时内调用），先做一次补跑再进入循环。
     pub fn start(store: Arc<Mutex<JobStore>>, clock: Clock, fire: Arc<dyn Fire>) -> Scheduler {
-        let s = Scheduler {
+        let s = Self::prepare(store, clock, fire);
+        tokio::spawn(s.clone().run());
+        s
+    }
+
+    pub(crate) fn prepare(
+        store: Arc<Mutex<JobStore>>,
+        clock: Clock,
+        fire: Arc<dyn Fire>,
+    ) -> Scheduler {
+        Scheduler {
             store,
             clock,
             fire,
             wake: Arc::new(Notify::new()),
             stopped: Arc::new(AtomicBool::new(false)),
-        };
-        tokio::spawn(s.clone().run());
-        s
+        }
     }
 
     pub fn store(&self) -> Arc<Mutex<JobStore>> {
@@ -169,7 +177,7 @@ impl Scheduler {
         self.lock().stored().iter().filter_map(|s| s.due_ms()).min()
     }
 
-    async fn run(self) {
+    pub(crate) async fn run(self) {
         let mut startup = true;
         loop {
             if self.stopped.load(Ordering::SeqCst) {
@@ -382,6 +390,25 @@ mod tests {
         settle().await;
         assert_eq!(r.fired(), vec![("a".into(), T0)]);
         assert!(r.sched.run_now("nope").is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_waits_for_runtime_initialization() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store_at(dir.path());
+        store.upsert(job("a", "* * * * *", true), T0).unwrap();
+        let log: Log = Arc::default();
+        let sched = Scheduler::prepare(
+            Arc::new(Mutex::new(store)),
+            Arc::new(|| T0 + 2 * MIN),
+            Arc::new(Rec(log.clone())),
+        );
+        settle().await;
+        assert!(log.lock().unwrap().is_empty());
+        tokio::spawn(sched.clone().run());
+        settle().await;
+        assert_eq!(*log.lock().unwrap(), vec![("a".into(), T0 + 2 * MIN)]);
+        sched.shutdown();
     }
 
     async fn restart_after_downtime(catch_up: bool) -> Vec<(String, u64)> {

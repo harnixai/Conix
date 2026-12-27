@@ -58,7 +58,7 @@ pub async fn run(name: String, project: PathBuf) -> Result<()> {
     )));
     trust_personal_project(&client, &project, &cfg).await;
     let clock: host::hub::Clock = Arc::new(host::instance::now_ms);
-    let hub = Hub::start(
+    let (hub, start_jobs) = Hub::prepare(
         Arc::new(client),
         notes,
         HubConfig {
@@ -144,6 +144,7 @@ pub async fn run(name: String, project: PathBuf) -> Result<()> {
     };
 
     let listener = claim.bind()?;
+    start_jobs();
     let base = InstanceFile {
         name: name.clone(),
         pid: std::process::id(),

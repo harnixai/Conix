@@ -1036,6 +1036,15 @@ fn change(
     let mut touched_project = false;
     let mut added_jobs = false;
     for p in todo {
+        if p.action == Action::Remove && p.target == Where::Project {
+            // 先停调度再撤掉定义。卸载失败时保持停用，避免缺包时继续触发。
+            if host::jobs::suggest::disable_referencing(&ctx.project, &p.bundle, now_ms())
+                .map_err(err)?
+            {
+                notify_instance(home, &ctx.project, port::Command::ReloadJobs);
+                println!("{}", i18n::t!("flowlib.jobs_disabled_hint"));
+            }
+        }
         match manage::apply(ctx, p) {
             Ok(done) => {
                 touched_project |= p.target == Where::Project;

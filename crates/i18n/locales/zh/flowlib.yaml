@@ -68,7 +68,7 @@ flowlib:
   done_backup: "旧的在：{dir}"
   notified: "已让实例 {name} 重读流程"
   notified_jobs: "已让实例 {name} 重读作业"
-  note_remove_jobs: "这些作业起的是它的流程，不跟着删（之后会因为找不到流程失败）：{jobs}"
+  note_remove_jobs: "确认卸载将先在本机停用以下作业，保留定义和历史，重装后需手动启用：{jobs}"
   plan_jobs: "包建议的作业（{n} 个可加，加进来是停用的）："
   plan_job_exists: "{id}  {name}：项目里已有这个 ID，不加也不改"
   job_simple: "说：{prompt}"

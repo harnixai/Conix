@@ -1086,11 +1086,11 @@ fn mouse(s: &mut State, m: Mouse) -> Vec<Effect> {
                 }
             }
         }
-        MouseKind::Drag(MouseButton::Left) if s.ui.drag == Some(Drag::Divider) => {
-            if s.ui.size.cols > 0 {
-                let pct = (u32::from(col) * 100 / u32::from(s.ui.size.cols)) as u16;
-                s.ui.ratio_pct = pct.clamp(RATIO_MIN, RATIO_MAX);
-            }
+        MouseKind::Drag(MouseButton::Left)
+            if s.ui.drag == Some(Drag::Divider) && s.ui.size.cols > 0 =>
+        {
+            let pct = (u32::from(col) * 100 / u32::from(s.ui.size.cols)) as u16;
+            s.ui.ratio_pct = pct.clamp(RATIO_MIN, RATIO_MAX);
         }
         MouseKind::Up(_) => s.ui.drag = None,
         MouseKind::ScrollUp | MouseKind::ScrollDown => {

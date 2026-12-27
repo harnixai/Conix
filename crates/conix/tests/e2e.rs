@@ -113,7 +113,7 @@ async fn create_attach_talk_kick_and_stop_a_real_instance() {
     keys(&mut a, "Enter");
     let text = until(
         &mut a,
-        |t| t.contains("credential") || t.to_lowercase().contains("pong\n") || t.contains("Error:"),
+        |t| t.contains("credential") || t.to_lowercase().contains("⏺ pong") || t.contains("Error:"),
         "这一轮的结局",
     )
     .await;
@@ -121,7 +121,7 @@ async fn create_attach_talk_kick_and_stop_a_real_instance() {
 
     let listed = instances.list(false).await.unwrap();
     assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].sessions, 0, "list 不为了计数去接入");
+    assert_eq!(listed[0].sessions, 1, "只读探测应返回现有会话数");
     assert!(listed[0].holder.is_some(), "发现文件里记着接入者");
 
     // 第二个 TUI：被占用；强制接入后第一个收到被踢。

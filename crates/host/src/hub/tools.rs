@@ -238,10 +238,13 @@ pub fn declarations() -> Value {
         ),
         tool(
             WORK_LIST,
-            "Everything running, waiting or done in this project, in one list: the runs of every flow (no need to ask flow by flow) and the firings of every scheduled job. Filter by kind (flow | job), status (active: running or paused; waiting: on a person or something outside; ended), flow (its name) or job (\"#n\" or its id). Ended ones: the most recent `limit`.",
+            "Project timeline, newest first. Filter by kind, flow or job, or use status attention for blocked runs, waiting sessions and failed jobs. Sessions include open and closed project sessions. Times are Unix milliseconds. Use offset for another page.",
             json!({
-                "kind": {"type": "string", "enum": ["all", "flow", "job"], "default": "all"},
-                "status": {"type": "string", "enum": ["all", "active", "waiting", "ended"], "default": "all"},
+                "kind": {"type": "string", "enum": ["all", "flow", "job", "session"], "default": "all"},
+                "status": {"type": "string", "enum": ["all", "active", "waiting", "ended", "attention"], "default": "all"},
+                "since_ms":{"type":"integer","minimum":0},
+                "before_ms":{"type":"integer","minimum":0},
+                "offset":{"type":"integer","minimum":0},
                 "flow": {"type": "string", "description": "Only the runs of this flow (its name)."},
                 "job": {"type": "string", "description": "Only the firings of this job: \"#n\" or its id."},
                 "limit": {"type": "integer", "default": 20}
@@ -250,8 +253,9 @@ pub fn declarations() -> Value {
         ),
         tool(
             WORK_SHOW,
-            "One run or one firing in full, from the record the instance keeps in its runtime directory: outcome, time, tokens, every session with its model and its tasks (sub-agents, shells…), and for a firing what it did and the end of its last reply. A run still going is shown as it is now. Give run, or job and fired_ms (omit fired_ms for the job's latest firing).",
+            "Pass preview_flow (an installed flow name) alone to inspect dependencies, parallel tasks, approvals, models and permissions without starting anything. Otherwise inspect one run or one firing in full, from the record the instance keeps in its runtime directory: outcome, time, tokens, every session with its model and its tasks (sub-agents, shells…), and for a firing what it did and the end of its last reply. A run still going is shown as it is now. Give run, or job and fired_ms (omit fired_ms for the job's latest firing).",
             json!({
+                "preview_flow":{"type":"string","description":"Installed flow name, including bundle prefix."},
                 "run": {"type": "string", "description": "A run id."},
                 "job": {"type": "string", "description": "\"#n\" or a job id."},
                 "fired_ms": {"type": "integer", "description": "Which firing of the job (its time, from work_list or job_history)."}

@@ -619,29 +619,33 @@ fn target_at(s: &State, tab: Tab, upper: bool) -> Option<Target> {
             }
         }
         (Tab::Jobs, true) => None,
-        (Tab::Jobs, false)
+        (Tab::Jobs, false) => {
             if let Some(crate::jobs::JobLower::EntryTask(i, t, _)) = s
                 .job_lower_rows()
-                .get(s.ui.lower[Tab::Jobs.index()].selected) =>
-        {
-            let t = s.domain.tasks.get(t)?;
-            let e = s.domain.job_history.get(&s.selected_job()?)?.get(*i)?;
-            let parents = match &e.target {
-                Some(port::JobTarget::Session { id, title }) => vec![(id.clone(), title.clone())],
-                _ => vec![],
-            };
-            Some(match t.agent_session.clone() {
-                Some(child) => Target::Session(child, parents, Some(t.id.clone())),
-                None => Target::Output(t.owner.clone(), t.id.clone(), parents),
-            })
-        }
-        (Tab::Jobs, false) => match s.selected_job_target()? {
-            port::JobTarget::Session { id, .. } => Some(Target::Session(id, vec![], None)),
-            port::JobTarget::Run { id, .. } => {
-                let v = s.domain.run_views.get(&id)?;
-                Some(Target::Session(v.main_session.clone(), vec![], None))
+                .get(s.ui.lower[Tab::Jobs.index()].selected)
+            {
+                let t = s.domain.tasks.get(t)?;
+                let e = s.domain.job_history.get(&s.selected_job()?)?.get(*i)?;
+                let parents = match &e.target {
+                    Some(port::JobTarget::Session { id, title }) => {
+                        vec![(id.clone(), title.clone())]
+                    }
+                    _ => vec![],
+                };
+                Some(match t.agent_session.clone() {
+                    Some(child) => Target::Session(child, parents, Some(t.id.clone())),
+                    None => Target::Output(t.owner.clone(), t.id.clone(), parents),
+                })
+            } else {
+                match s.selected_job_target()? {
+                    port::JobTarget::Session { id, .. } => Some(Target::Session(id, vec![], None)),
+                    port::JobTarget::Run { id, .. } => {
+                        let v = s.domain.run_views.get(&id)?;
+                        Some(Target::Session(v.main_session.clone(), vec![], None))
+                    }
+                }
             }
-        },
+        }
     }
 }
 
@@ -679,7 +683,7 @@ impl State {
         }
         for (flow, runs) in &self.domain.runs {
             for r in runs {
-                if matches!(r.status, RunStatus::Waiting { .. }) {
+                if matches!(r.status, RunStatus::Waiting { .. } | RunStatus::Paused) {
                     out.push(Attention::Run(flow.clone(), r.id.clone()));
                 }
             }
@@ -700,7 +704,7 @@ impl State {
             }
         }
         for j in &self.domain.jobs {
-            if matches!(j.last, Some(JobOutcome::Failed { .. })) {
+            if j.auto_disabled.is_some() || j.last.as_ref().is_some_and(JobOutcome::is_failure) {
                 out.push(Attention::Job(j.id.clone()));
             }
         }

@@ -58,9 +58,20 @@ impl Hub {
     }
 
     /// 一次运行结束时的 `conix-report.json`，写在流程库的过程目录里：运行的东西都在一个目录。
-    pub(crate) fn write_run_report(&self, v: &port::RunView) {
+    pub(crate) fn write_run_report(&self, v: &port::RunView, recovery: bool) -> bool {
         let dir = self.run_process_dir(&v.summary.id.0);
-        write_json(&dir.join("conix-report.json"), &self.run_report(v, &dir));
+        let path = dir.join("conix-report.json");
+        // 回放时保留原报告里的历史会话信息。旧实例的会话可能已从内存淘汰。
+        if recovery
+            && std::fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .is_some_and(|r| r["run"] == json!(v.summary))
+        {
+            return false;
+        }
+        write_json(&path, &self.run_report(v, &dir));
+        true
     }
 
     fn run_report(&self, v: &port::RunView, dir: &std::path::Path) -> Value {
@@ -169,81 +180,148 @@ impl Hub {
             .min(200) as u32;
         let flow = tools::str_of(input, "flow");
         let job_key = tools::str_of(input, "job");
-        let want = |s: &str| status == "all" || status == s;
+        let offset = input["offset"].as_u64().unwrap_or(0) as usize;
+        let since = input["since_ms"].as_u64().unwrap_or_default();
+        let before = input["before_ms"].as_u64();
+        let want = |ms: u64, st: &str, attention: bool| {
+            ms >= since
+                && before.is_none_or(|b| ms < b)
+                && (status == "all" || status == st || (status == "attention" && attention))
+        };
         let mut lines = vec![];
-        if kind != "job" {
-            match self.flows() {
-                Some(f) => {
-                    for r in f.project_runs(limit).await? {
-                        let st = run_state(&r.status);
-                        if !want(st) || flow.as_ref().is_some_and(|f| *f != r.flow) {
-                            continue;
-                        }
-                        lines.push(format!(
-                            "run {}  flow {}  \"{}\"  {}  stations {}/{}{}  started {}{}  {} tokens",
-                            r.id,
-                            r.flow,
-                            r.subject,
-                            run_status_text(&r.status),
-                            r.stations_done,
-                            r.stations_total,
-                            r.current.as_ref().map(|c| format!(" (at {c})")).unwrap_or_default(),
-                            tool_calls::local_time(r.started_ms),
-                            r.ended_ms
-                                .map(|e| format!("  ended {}", tool_calls::local_time(e)))
-                                .unwrap_or_default(),
-                            r.usage.total(),
-                        ));
+        if matches!(kind.as_str(), "all" | "flow") && job_key.is_none() {
+            if let Some(f) = self.flows() {
+                let ended = if matches!(status.as_str(), "active" | "waiting" | "attention") {
+                    0
+                } else if flow.is_some() || before.is_some() {
+                    u32::MAX
+                } else {
+                    limit.saturating_add(offset.try_into().unwrap_or(u32::MAX))
+                };
+                for r in f.project_runs(ended).await? {
+                    let ms = r.ended_ms.unwrap_or(r.started_ms);
+                    let attention = matches!(
+                        r.status,
+                        port::RunStatus::Paused | port::RunStatus::Waiting { .. }
+                    );
+                    if !want(ms, run_state(&r.status), attention)
+                        || flow.as_ref().is_some_and(|f| *f != r.flow)
+                    {
+                        continue;
                     }
+                    let detail = format!(
+                        "run {}  flow {}  {:?}  {}  stations {}/{}  started {}  {} tokens  parent {}",
+                        r.id,
+                        r.flow,
+                        r.subject,
+                        run_status_text(&r.status),
+                        r.stations_done,
+                        r.stations_total,
+                        tool_calls::local_time(r.started_ms),
+                        r.usage.total(),
+                        r.parent.map_or_else(|| "-".into(), |p| p.0)
+                    );
+                    lines.push((ms, detail));
                 }
-                None if kind == "flow" => {
-                    return Err("flows are not available in this instance".into());
-                }
-                None => {}
+            } else if kind == "flow" {
+                return Err("flows are not available in this instance".into());
             }
         }
-        if kind != "flow"
+        if matches!(kind.as_str(), "all" | "job")
+            && flow.is_none()
             && let Ok(sched) = self.scheduler()
         {
             let jobs = sched.list();
-            let picked: Vec<&Job> = match &job_key {
+            let picked = match &job_key {
                 Some(k) => vec![job_by(&jobs, k)?],
                 None => jobs.iter().collect(),
             };
-            let store = sched.store();
-            let s = store.locked();
-            let mut firings: Vec<(&Job, JobEntry)> = vec![];
             for j in picked {
-                for e in s.history(&j.id.0, limit as usize) {
+                for e in sched.history(&j.id.0, usize::MAX) {
                     let st = if e.outcome == JobOutcome::Running {
                         "active"
                     } else {
                         "ended"
                     };
-                    if want(st) {
-                        firings.push((j, e));
+                    if want(e.fired_ms, st, e.outcome.is_failure()) {
+                        lines.push((
+                            e.fired_ms,
+                            format!(
+                                "firing of job {} {:?}  {}",
+                                j.id,
+                                j.name,
+                                tool_calls::firing_line(&e)
+                            ),
+                        ));
                     }
                 }
             }
-            firings.sort_by_key(|(_, e)| std::cmp::Reverse(e.fired_ms));
-            firings.truncate(limit as usize);
-            for (j, e) in firings {
-                lines.push(format!(
-                    "firing of job {} \"{}\"  {}",
-                    j.id,
-                    j.name,
-                    tool_calls::firing_line(&e)
-                ));
+        }
+        if matches!(kind.as_str(), "all" | "session") && flow.is_none() && job_key.is_none() {
+            if matches!(status.as_str(), "all" | "ended") {
+                for s in self.closed_sessions().await {
+                    if want(s.updated_ms, "ended", false) {
+                        lines.push((
+                            s.updated_ms,
+                            format!(
+                                "session {} {:?} closed model {} origin {}",
+                                s.id,
+                                s.title,
+                                s.provenance.model,
+                                json!(s.provenance.origin)
+                            ),
+                        ));
+                    }
+                }
+            }
+            let st = self.0.st.locked();
+            for sess in st.sessions.values().filter(|s| s.parent.is_none()) {
+                let s = st.summary_of(sess);
+                let waiting = s.state == port::SessionState::Waiting;
+                if want(
+                    s.updated_ms,
+                    if waiting { "waiting" } else { "active" },
+                    waiting,
+                ) {
+                    lines.push((
+                        s.updated_ms,
+                        format!(
+                            "session {} {:?} {:?} model {} origin {}",
+                            s.id,
+                            s.title,
+                            s.state,
+                            s.provenance.model,
+                            json!(s.provenance.origin)
+                        ),
+                    ));
+                }
             }
         }
-        Ok(if lines.is_empty() {
+        // 同毫秒的记录按类型和标识稳定排序，分页不能把另一类的记录挤掉。
+        lines.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let page = lines
+            .into_iter()
+            .skip(offset)
+            .take(limit as usize)
+            .map(|(ms, line)| format!("{ms}  {line}"))
+            .collect::<Vec<_>>();
+        Ok(if page.is_empty() {
             "nothing matches".into()
         } else {
-            lines.join("\n")
+            page.join("\n")
         })
     }
 
     async fn work_show(&self, input: &Value) -> Result<String, String> {
+        if let Some(flow) = tools::str_of(input, "preview_flow") {
+            if input.get("job").is_some() || input.get("run").is_some() {
+                return Err("give preview_flow alone".into());
+            }
+            let f = self
+                .flows()
+                .ok_or("flows are not available in this instance")?;
+            return Ok(f.preview(flow.trim())?.to_string());
+        }
         if let Some(run) = tools::str_of(input, "run") {
             let f = self
                 .flows()
@@ -254,10 +332,14 @@ impl Hub {
                 .ok()
                 .and_then(|t| serde_json::from_str::<Value>(&t).ok());
             let now = self.run_report(&v, &dir);
-            let out = match saved {
-                Some(saved) if run_state(&v.summary.status) == "ended" => saved,
+            let mut out = match saved {
+                Some(saved) if saved.is_object() && run_state(&v.summary.status) == "ended" => {
+                    saved
+                }
                 _ => now,
             };
+            out["resources"] = resources(&v, self.now());
+            out["recovery"] = recovery(&v);
             return Ok(serde_json::to_string_pretty(&out).unwrap_or_default());
         }
         let sched = self.scheduler().map_err(|e| e.to_string())?;
@@ -279,9 +361,21 @@ impl Hub {
         let mut report = std::fs::read_to_string(dir.join("report.json"))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .filter(Value::is_object)
             .unwrap_or_else(|| json!({"job": {"id": job.id, "name": job.name}, "dir": dir}));
         // 触发记录是准的（结局可能在报告之后才补上）；还在跑的会话写此刻的样子。
         report["entry"] = json!(entry);
+        let cfg = self.guard_config();
+        let day = crate::jobs::ledger::day_of(self.now());
+        let total = sched.store().locked().ledger().total(&day);
+        report["budget"] = json!({
+            "job_today_tokens":job.today_tokens,"instance_today_tokens":total,
+            "instance_limit":(cfg.daily_tokens>0).then_some(cfg.daily_tokens),
+            "instance_remaining":(cfg.daily_tokens>0).then(||cfg.daily_tokens.saturating_sub(total)),
+            "per_run_limit":cfg.effective(&job.guard).0.max_tokens
+        });
+        report["resources"] = json!({"elapsed_ms":entry.elapsed_ms,"tokens":entry.usage.total(),
+            "billed_tokens":entry.usage.billed(),"cost":null});
         if let Some(JobTarget::Session { id, .. }) = &entry.target
             && entry.outcome == JobOutcome::Running
         {
@@ -292,6 +386,8 @@ impl Hub {
             && let Ok(v) = f.run_view(&id.0).await
         {
             report["run"] = json!(v.summary);
+            report["resources"] = resources(&v, self.now());
+            report["recovery"] = recovery(&v);
         }
         Ok(serde_json::to_string_pretty(&report).unwrap_or_default())
     }
@@ -363,6 +459,41 @@ impl Hub {
         }
         Ok(lines.join("\n"))
     }
+}
+
+fn resources(v: &port::RunView, now: u64) -> Value {
+    let mut models = std::collections::BTreeMap::<String, Usage>::new();
+    for station in &v.stations {
+        for (model, usage) in &station.usage_by_model {
+            models.entry(model.clone()).or_default().add(usage);
+        }
+    }
+    // 以运行账本为准，模型明细只做分解，避免把子会话花费再加一遍。
+    let r = &v.summary;
+    let attributed = models.values().map(Usage::total).sum::<u64>();
+    json!({"elapsed_ms":r.ended_ms.unwrap_or(now).saturating_sub(r.started_ms),
+        "tokens":r.usage.total(),"billed_tokens":r.usage.billed(),"by_model":models,
+        "unattributed_tokens":r.usage.total().saturating_sub(attributed),"cost":null})
+}
+
+fn recovery(v: &port::RunView) -> Value {
+    use port::RunStatus::*;
+    let action = match &v.summary.status {
+        Paused => "flow_resume",
+        Waiting { .. }
+            if v.stations
+                .iter()
+                .any(|s| s.status == port::StationStatus::Unmet) =>
+        {
+            "inspect unmet task or gate before flow_retry"
+        }
+        Waiting { .. } => "review pending approvals or external work",
+        Finished | Cancelled => "flow_rerun creates a new run",
+        Running | Pausing => return Value::Null,
+    };
+    json!({"reason":run_status_text(&v.summary.status),"action":action,
+        "passed":v.stations.iter().filter(|s|s.status==port::StationStatus::Passed).map(|s|&s.id).collect::<Vec<_>>(),
+        "warning":"Recheck status and confirm before acting. Retries and reruns can repeat external effects."})
 }
 
 fn job_by<'a>(jobs: &'a [Job], key: &str) -> Result<&'a Job, String> {

@@ -483,8 +483,11 @@ impl Hub {
             } && self.running_count().await < cfg.max_concurrent as usize
                 && !self.daily_exhausted(&cfg);
             if free {
-                let hub = self.clone();
-                tokio::spawn(async move { hub.launch(w.job, now).await });
+                // 排队期间可能卸载了包或停用了作业。不要拿旧定义绕过重查。
+                if let Some(job) = sched.get(&w.job.id.0).filter(|j| j.enabled) {
+                    let hub = self.clone();
+                    tokio::spawn(async move { hub.fire_job(job, now, true).await });
+                }
             } else {
                 keep.push(w);
             }

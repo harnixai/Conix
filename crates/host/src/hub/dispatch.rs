@@ -549,6 +549,9 @@ impl Hub {
             }
             C::SetJobEnabled { job, enabled } => {
                 let sched = self.scheduler()?;
+                if enabled && let Some(j) = sched.get(&job.0) {
+                    self.check_dependency(&j).await.map_err(PortError::Failed)?;
+                }
                 sched
                     .set_enabled(&job.0, enabled)
                     .map_err(PortError::Failed)?;

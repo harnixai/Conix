@@ -159,7 +159,7 @@ pub struct Flows {
     published: std::sync::Mutex<BTreeSet<String>>,
     /// 已结束的运行的摘要：第一次要时把运行记录扫一遍，之后跟着派工器的变化更新，
     /// 免得「已结束」每取一页都把所有运行记录读一遍。
-    ended: std::sync::Mutex<Option<Vec<port::RunSummary>>>,
+    ended: tokio::sync::Mutex<Option<Vec<port::RunSummary>>>,
     /// 已经告诉过人的门禁告警（运行、站、检查、那句话）：同一条只在第一次出现时说。
     warned: std::sync::Mutex<BTreeSet<String>>,
     /// 流程包：插件启停时整体换（[`swap::SwapPacks`]）。
@@ -612,7 +612,12 @@ impl Flows {
         limit: u32,
         before_ms: Option<u64>,
     ) -> Result<Vec<port::RunSummary>, PortError> {
-        if self.ended.locked().is_none() {
+        if limit == 0 {
+            return Ok(vec![]);
+        }
+        // 初扫期间的完成事件排在初扫之后，不能让旧快照覆盖刚写入的状态。
+        let mut ended = self.ended.lock().await;
+        if ended.is_none() {
             let mut all = vec![];
             for s in self.runs(None, None).await.map_err(flow_err)? {
                 if s.status == RunStatus::Active {
@@ -623,9 +628,8 @@ impl Flows {
                 }
             }
             all.sort_by_key(|r| std::cmp::Reverse((r.ended_ms.unwrap_or(0), r.id.0.clone())));
-            *self.ended.locked() = Some(all);
+            *ended = Some(all);
         }
-        let ended = self.ended.locked();
         Ok(ended
             .as_deref()
             .unwrap_or_default()
@@ -663,9 +667,9 @@ impl Flows {
     }
 
     /// 一个运行变了：结束了就记进「已结束」（还没扫过就等第一次要时再扫）。
-    fn note_ended(&self, r: &port::RunSummary) {
+    async fn note_ended(&self, r: &port::RunSummary) {
         let done = is_ended(&r.status);
-        let mut ended = self.ended.locked();
+        let mut ended = self.ended.lock().await;
         let Some(list) = ended.as_mut() else { return };
         list.retain(|x| x.id != r.id);
         if done {
@@ -1023,40 +1027,77 @@ fn is_ended(s: &port::RunStatus) -> bool {
 
 async fn follow(flows: Arc<Flows>, mut rx: broadcast::Receiver<harnix_flow::runner::Changed>) {
     loop {
-        let changed = match rx.recv().await {
-            Ok(c) => c,
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(broadcast::error::RecvError::Closed) => return,
-        };
-        if !changed.substantive {
+        let mut runs = BTreeSet::new();
+        let mut lagged = false;
+        let mut next = rx.recv().await;
+        // 合并同批运行的快照。出现缺口时即使下一条只是心跳，也要核对所有运行。
+        for i in 0..128 {
+            match next {
+                Ok(c) if c.substantive => runs.extend(c.runs),
+                Ok(_) => {}
+                Err(broadcast::error::RecvError::Lagged(_)) => lagged = true,
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+            if i == 127 || rx.is_empty() {
+                break;
+            }
+            if runs.len() >= 128 {
+                break;
+            }
+            // 本批最后一次循环不能预取下一批的首项。
+            next = rx.recv().await;
+        }
+        if lagged {
+            loop {
+                match flows.runs(None, None).await {
+                    Ok(all) => {
+                        runs.extend(all.into_iter().map(|s| s.id));
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::warn!("rescan after flow lag: {e}");
+                        if flows.hub.upgrade().is_none() {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                }
+            }
+        }
+        if runs.is_empty() {
             continue;
         }
-        let Some(hub) = flows.hub.upgrade() else {
-            return;
+        publish_runs(&flows, runs, lagged).await;
+    }
+}
+
+async fn publish_runs(flows: &Flows, runs: BTreeSet<String>, recovery: bool) {
+    let Some(hub) = flows.hub.upgrade() else {
+        return;
+    };
+    let mut seen_flows = BTreeSet::new();
+    for run in runs {
+        let Ok(v) = flows.view(&run).await else {
+            continue;
         };
-        let mut seen_flows = BTreeSet::new();
-        for run in changed.runs {
-            let Ok(v) = flows.view(&run).await else {
-                continue;
-            };
-            seen_flows.insert(v.summary.flow.clone());
-            flows.note_ended(&v.summary);
-            let notices = flows.new_warnings(&v);
-            if !notices.is_empty() {
-                hub.emit_events(notices);
-            }
-            if is_ended(&v.summary.status) {
-                hub.write_run_report(&v);
-            }
-            hub.emit_events(vec![
-                Event::RunUpserted(v.summary.clone()),
-                Event::RunDetail(Box::new(v)),
-            ]);
+        flows.note_ended(&v.summary).await;
+        // 恢复扫描不重放历史运行的结束通知。
+        if is_ended(&v.summary.status) && !hub.write_run_report(&v, recovery) {
+            continue;
         }
-        for f in seen_flows {
-            if let Some(s) = flows.summary_of(&f).await {
-                hub.emit_events(vec![Event::FlowUpserted(s)]);
-            }
+        seen_flows.insert(v.summary.flow.clone());
+        let notices = flows.new_warnings(&v);
+        if !notices.is_empty() {
+            hub.emit_events(notices);
+        }
+        hub.emit_events(vec![
+            Event::RunUpserted(v.summary.clone()),
+            Event::RunDetail(Box::new(v)),
+        ]);
+    }
+    for f in seen_flows {
+        if let Some(s) = flows.summary_of(&f).await {
+            hub.emit_events(vec![Event::FlowUpserted(s)]);
         }
     }
 }
@@ -1274,6 +1315,36 @@ impl FlowPort for Flows {
 
     fn plugin_conflicts(&self) -> std::collections::BTreeMap<String, Vec<String>> {
         Flows::plugin_conflicts(self)
+    }
+
+    fn preview(&self, flow: &str) -> Result<Value, String> {
+        let (def, digest) = self
+            .packs()
+            .flow(flow)
+            .ok_or_else(|| self.missing(flow).to_string())?;
+        let mut stations = Vec::new();
+        for (st, view) in def.stations.iter().zip(map::def_stations(&def)) {
+            let mut tasks = Vec::new();
+            for task in st.task_specs() {
+                let ex = serde_json::json!(task.executor);
+                tasks.push(serde_json::json!({
+                    "task": task.id, "kind": ex["kind"],
+                    "model": ex["model"].as_str().unwrap_or("runtime/default"),
+                    "provider": ex["provider"]
+                }));
+            }
+            stations.push(serde_json::json!({
+                "id": st.id, "needs": view.needs, "work": view.work, "exit": view.exit,
+                "hold": st.hold, "tasks": tasks, "parallel_limit": st.max_parallel,
+                "dynamic": st.foreach.is_some() || !st.when.is_empty(),
+                "permissions": st.permissions, "policies": st.policies
+            }));
+        }
+        Ok(serde_json::json!({
+            "flow": flow, "digest": digest, "main": def.main, "guard": def.guard,
+            "permissions": def.permissions, "policies": def.policies, "stations": stations,
+            "note": "Independent stations can run concurrently. Conditional branches, dynamic tasks and default models resolve at runtime."
+        }))
     }
 
     async fn project_runs(&self, ended: u32) -> Result<Vec<port::RunSummary>, String> {

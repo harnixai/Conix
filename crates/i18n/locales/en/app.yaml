@@ -6,7 +6,7 @@ app:
     bad_file: "{path} is invalid, using defaults: {error}"
     joiner: "; "
   no_scenario: "No scenario or seed named {name}"
-  list_row: "{name} {state} {project} pid {pid} up {up} sessions {sessions} waiting {waiting} {restarts}{holder}"
+  list_row: "{name} {state} {project} pid {pid} up {up} sessions {sessions} waiting {waiting} jobs {jobs} {restarts}{holder}"
   restarts: "restarted {n} times  "
   held_by_idle: "attached: {holder} (idle {idle})"
   held_by: "attached by {holder}"

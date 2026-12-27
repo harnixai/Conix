@@ -837,7 +837,9 @@ fn a_bundles_suggested_jobs_are_offered_at_install_and_added_disabled_only_when_
     // 删包：作业留着，提醒哪几个起的是它的流程。
     let out = e.ok(&["remove", "mine", "--yes"]);
     assert!(
-        out.contains("not removed with it") && out.contains("Weekly run (weekly)"),
+        out.contains("disables these jobs locally")
+            && out.contains("Definitions and history are kept")
+            && out.contains("Weekly run (weekly)"),
         "{out}"
     );
     assert_eq!(read(&jobs_json).as_array().unwrap().len(), 2);
